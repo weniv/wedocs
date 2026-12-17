@@ -77,7 +77,8 @@ const assertFileUnchanged = async (filePath, expected) => {
 const createFileExclusively = async (temp, filePath, bytes, signal) => {
   try { await fs.promises.link(temp, filePath); return; }
   catch (error) {
-    if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV"].includes(error.code)) throw error;
+    // 구글 드라이브(G:)는 링크를 EISDIR로 거절한다 (2026-12-17).
+    if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "EXDEV", "EISDIR", "ENOSYS", "EINVAL"].includes(error.code)) throw error;
   }
   // 링크를 지원하지 않는 이동식/네트워크 파일 시스템도 wx로 기존 파일을 지킨다.
   signal?.throwIfAborted();

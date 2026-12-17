@@ -125,11 +125,11 @@ test("파일 저장: 새 목적지를 동시에 만들면 하나만 성공하며
   assert.deepEqual(fs.readdirSync(root), ["새 문서.hwpx"]);
 });
 
-test("파일 저장: 링크를 지원하지 않는 파일 시스템에서도 새 파일을 완성하고 덮어쓰지 않는다", async (t) => {
+for (const code of ["ENOTSUP", "EISDIR"]) test(`파일 저장: 링크를 지원하지 않는 파일 시스템(${code})에서도 새 파일을 완성하고 덮어쓰지 않는다`, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kodocs-exclusive-fallback-")), file = path.join(root, "새 문서.hwpx");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const link = fs.promises.link;
-  fs.promises.link = async () => { throw Object.assign(new Error("링크 미지원"), { code: "ENOTSUP" }); };
+  fs.promises.link = async () => { throw Object.assign(new Error("링크 미지원"), { code }); };
   try {
     const bytes = Buffer.from("완성한 문서");
     await writeFileSafely(file, bytes, { exclusive: true });
