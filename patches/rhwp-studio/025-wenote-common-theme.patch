@@ -1,0 +1,164 @@
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index b5e4fec..e05f460 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -1,8 +1,15 @@
+-/* kodocs의 대화상자·오른쪽 클릭 메뉴. 문서 안 글꼴과 색은 건드리지 않는다. */
++/* kodocs 공통 테마. 대화상자 구조와 문서의 글꼴·색은 그대로 둔다. */
+ @font-face { font-family: Pretendard; src: url('/fonts/Pretendard-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+ @font-face { font-family: Pretendard; src: url('/fonts/Pretendard-SemiBold.woff2') format('woff2'); font-weight: 600; font-display: swap; }
+ :root.kodocs-shell {
+   color-scheme: light;
++  --primary: #2e6ff2;
++  --grayLv1: #f3f5fa;
++  --grayLv2: #d9dbe0;
++  --grayLv3: #8d9299;
++  --grayLv3A11y: #6c7074;
++  --grayLv4: #47494d;
++  --desk: #e4e6ea;
+   --font-family-ui: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+   --ui-bg: #f3f5fa;
+   --ui-surface: #fff;
+@@ -15,16 +22,51 @@
+   --ui-text: #121314;
+   --ui-text-secondary: #47494d;
+   --ui-text-muted: #6c7074;
++  --ui-text-hint: #6c7074;
++  --ui-text-disabled: #8d9299;
++  --ui-text-placeholder: #8d9299;
+   --ui-hover: #f3f5fa;
+   --ui-selected: #dee8ff;
+   --ui-accent-bg: #f3f5fa;
++  --ui-bg-light: #f3f5fa;
++  --ui-hover-strong: #eef2fa;
++  --ui-active: #dee8ff;
++  --ui-note-bg: #f3f5fa;
++  --ui-note-border: #d9dbe0;
++  --ui-note-text: #47494d;
++  --ui-focus-soft: #2e6ff21f;
+   --accent-primary: #2e6ff2;
+   --accent-strong: #2861d2;
+   --accent-subtle: #d9dbe0;
++  --accent-light: #2e6ff2;
++  --accent-hover: #dee8ff;
+   --focus-ring: #2e6ff2;
++  --selection-fill: #dee8ff;
++  --caret-color: #2e6ff2;
++  --resize-handle: #2e6ff2;
++  --table-selection-fill: #2e6ff226;
++  --table-selection-stroke: #2e6ff2;
++  --table-selection-marker-single: #6c7074;
++  --table-selection-marker-range: #2e6ff2;
+   --doc-workspace: #e4e6ea;
++  --doc-shadow: transparent;
+   --shadow-dropdown: 0 4px 16px #12131414;
++  --shadow-dialog: 0 8px 28px #1213141a;
++  --shadow-light: none;
++  --overlay-bg: #12131438;
++  --radius-sm: 6px;
++  --radius-md: 8px;
+ }
++.kodocs-shell { scrollbar-width: thin; scrollbar-color: var(--grayLv2) transparent; }
++.kodocs-shell * { scrollbar-width: thin; scrollbar-color: var(--grayLv2) transparent; }
++.kodocs-shell ::-webkit-scrollbar { width: 8px; height: 8px; }
++.kodocs-shell ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--grayLv2); background-clip: padding-box; }
++.kodocs-shell ::-webkit-scrollbar-track { background: transparent; }
++.kodocs-shell ::selection { background: var(--selection-fill); }
++.kodocs-shell :is(.caret, .caret-composition) { background: var(--primary) !important; }
++.kodocs-shell .selection-highlight { background: #2e6ff229 !important; }
++.kodocs-shell #scroll-container { background: var(--desk); }
++.kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { box-shadow: none; outline: 1px solid var(--grayLv2); }
+ .kodocs-shell .context-menu {
+   min-width: 220px;
+   padding: 6px;
+@@ -37,9 +79,85 @@
+ .kodocs-shell .context-menu .md-item { min-height: 32px; padding: 7px 10px; border-radius: 6px; }
+ .kodocs-shell .context-menu .md-icon,
+ .kodocs-shell .context-menu [class*='icon-'] { display: none; }
+-.kodocs-shell .dialog-wrap { border-radius: 12px; overflow: hidden; box-shadow: none; font-family: var(--font-family-ui); }
+-.kodocs-shell .dialog-title { padding: 14px 18px; background: #fff; border-bottom: 1px solid var(--ui-border); font-weight: 600; }
+-.kodocs-shell .dialog-body { padding: 18px; }
+-.kodocs-shell .dialog-wrap :is(button, input, select, textarea) { border-radius: 6px; font-family: var(--font-family-ui); }
+-.kodocs-shell .dialog-wrap :is(input, select) { min-height: 28px; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) { overflow: hidden; font-family: var(--font-family-ui); }
++.kodocs-shell :is(.dialog-title, .find-dialog-title) { padding: 14px 18px; background: #fff; border-bottom: 1px solid var(--ui-border); font-weight: 600; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(button, input, select, textarea) { border-radius: 6px; font-family: var(--font-family-ui); }
+ .kodocs-shell .context-menu .md-item:hover:not(.disabled) { background: var(--ui-hover); color: var(--ui-text); }
++
++/* 틀·탭·구역을 모든 속성 창에 같이 적용한다. */
++.kodocs-shell :is(.dialog-wrap, .find-dialog) {
++  border: 1px solid var(--grayLv2);
++  border-radius: 10px;
++  background: #fff;
++  color: #121314;
++  box-shadow: var(--shadow-dialog);
++  max-width: calc(100vw - 24px);
++  max-height: calc(100vh - 24px);
++}
++.kodocs-shell :is(.dialog-title, .find-dialog-title) { font-size: 14px; color: #121314; }
++.kodocs-shell .dialog-close { width: 28px; height: 28px; border: 0; background: transparent; color: var(--grayLv3A11y); font-size: 20px; }
++.kodocs-shell .dialog-close:hover { background: var(--grayLv1); }
++.kodocs-shell :is(.dialog-body, .find-dialog-body) { padding: 16px 18px; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(.dialog-section, fieldset, [class$='-fieldset']) {
++  border: 0;
++  border-bottom: 1px solid var(--grayLv2);
++  border-radius: 0;
++  padding: 10px 0 14px;
++  margin: 0 0 12px;
++  background: transparent;
++  box-shadow: none;
++}
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(legend, .dialog-section-title, [class$='-section-title']) {
++  color: var(--grayLv3A11y);
++  font-size: 11px;
++  font-weight: 600;
++  padding: 0;
++  margin-bottom: 8px;
++  background: transparent;
++}
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-tabs { gap: 4px; padding: 0 0 8px; background: #fff; border-bottom: 1px solid var(--grayLv2); }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-tab { min-height: 30px; margin: 0; padding: 5px 12px; border: 0; border-radius: 6px; color: var(--grayLv3A11y); }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-tab.active { background: var(--ui-selected); color: #2861d2; font-weight: 600; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-tab:hover:not(.active) { background: var(--grayLv1); }
++
++/* 입력과 선택 단추. 작은 미리보기·표 조작 단추는 크기를 유지한다. */
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(input, select, textarea) {
++  border: 1px solid var(--grayLv2);
++  border-radius: 6px;
++  background-color: #fff;
++  color: #121314;
++  caret-color: var(--primary);
++  box-shadow: none;
++}
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(input:not([type='checkbox']):not([type='radio']):not([type='color']), select) { min-height: 30px; padding-inline: 6px; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) input:is([type='checkbox'], [type='radio']) { min-height: 0; width: 14px; height: 14px; accent-color: var(--primary); flex-shrink: 0; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(input, select, textarea):focus-visible { outline: 2px solid var(--ui-focus-soft); outline-offset: 1px; border-color: var(--primary); box-shadow: none; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) :is(input, select, textarea):disabled { color: var(--grayLv3); background-color: var(--grayLv1); }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) button { font-family: var(--font-family-ui); border-radius: 6px; box-shadow: none; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) button.active:not(.dialog-tab),
++.kodocs-shell :is(.dialog-wrap, .find-dialog) button[aria-pressed='true'] { background-color: var(--ui-selected); color: #2861d2; border-color: var(--grayLv2); }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn-group { gap: 4px; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn-group button { border: 1px solid var(--grayLv2); border-radius: 6px; min-height: 28px; }
++.kodocs-shell .dialog-footer { padding: 12px 18px 16px; border-top: 1px solid var(--grayLv2); background: #fff; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn { min-width: 72px; height: 34px; padding: 0 14px; border: 1px solid var(--grayLv2); border-radius: 8px; background: #fff; color: var(--grayLv4); font-weight: 600; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn:hover { background: var(--grayLv1); border-color: var(--grayLv2); }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn-primary:hover { background: #2861d2; border-color: #2861d2; }
++.kodocs-shell :is(.dialog-wrap, .find-dialog) .dialog-btn:disabled { opacity: .45; cursor: default; }
++
++/* 토스트는 엔진의 인라인 스타일 위에 같은 공통 테마를 씌운다. */
++.kodocs-shell #rhwp-toast-container > [role='status'] {
++  background: #fff !important;
++  color: var(--grayLv4) !important;
++  border: 1px solid var(--grayLv2);
++  border-radius: 8px !important;
++  box-shadow: var(--shadow-dropdown) !important;
++  font: 13px/1.6 var(--font-family-ui) !important;
++}
++.kodocs-shell #rhwp-toast-container button { font-family: inherit !important; border-radius: 6px !important; color: var(--primary) !important; }
++.kodocs-shell #rhwp-toast-container button[style*='background: rgb(37, 99, 235)'] { background: var(--primary) !important; color: #fff !important; }
++@media print {
++  .kodocs-shell :is(.context-menu, .modal-overlay, #rhwp-toast-container) { display: none !important; }
++  .kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { outline: 0; box-shadow: none; }
++}

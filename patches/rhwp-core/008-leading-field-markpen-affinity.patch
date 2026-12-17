@@ -1,0 +1,1478 @@
+diff --git a/src/document_core/queries/field_query.rs b/src/document_core/queries/field_query.rs
+--- a/src/document_core/queries/field_query.rs
++++ b/src/document_core/queries/field_query.rs
+@@ -1087,11 +1087,14 @@ impl DocumentCore {
+ 
+         let start_idx = fr.start_char_idx;
+         let count = fr.end_char_idx.saturating_sub(start_idx);
++        let mut control_layout = field_control_positions(para);
+ 
+         // 기존 텍스트 삭제 (char_shapes, line_segs, range_tags 등 자동 시프트)
+-        if count > 0 {
+-            para.delete_text_at(start_idx, count);
+-        }
++        let removed_len = if count > 0 {
++            para.delete_text_at(start_idx, count)
++        } else {
++            0
++        };
+ 
+         // 새 값 삽입
+         if !value.is_empty() {
+@@ -1099,7 +1102,8 @@ impl DocumentCore {
+         }
+ 
+         // field_ranges 갱신: start와 end를 명시적으로 재설정
+-        let new_end = start_idx + value.chars().count();
++        let inserted_len = value.chars().count();
++        let new_end = start_idx + inserted_len;
+         let current_fr = para
+             .field_ranges
+             .get_mut(field_range_index)
+@@ -1121,8 +1125,28 @@ impl DocumentCore {
+             }
+         }
+ 
+-        // char_offsets 재생성: FIELD_BEGIN/END 갭, 탭 폭, UTF-16 code unit 크기 반영
+-        rebuild_char_offsets(para);
++        // Preserve original control order across replacement. An inline object
++        // at the old end can cause Paragraph to insert before its whole gap;
++        // inferring the layout afterward would move preceding metadata and the
++        // BEGIN behind the value. Deleted interior positions collapse to start.
++        let old_end = start_idx.saturating_add(removed_len);
++        let end_after = fr.control_idx.saturating_add(fr.inner_slot_count);
++        for (control_idx, (position, visible_placeholder)) in control_layout.iter_mut().enumerate()
++        {
++            // The control survives replacement, but its old visible glyph may
++            // have been deleted. A newly typed character is not that glyph.
++            if *position >= start_idx && *position < old_end {
++                *visible_placeholder = false;
++            }
++            if *position >= old_end && (*position > start_idx || control_idx > end_after) {
++                *position = position
++                    .saturating_sub(removed_len)
++                    .saturating_add(inserted_len);
++            } else if *position > start_idx {
++                *position = start_idx;
++            }
++        }
++        rebuild_char_offsets_with_control_layout(para, Some((&control_layout, 0, 0, usize::MAX)));
+         para.replace_line_segs(Vec::new());
+ 
+         Ok(())
+@@ -2762,21 +2786,63 @@ fn raw_slot_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, HwpError> {
+ /// 원본 char_offsets에서 컨트롤 배치 패턴을 보존하면서,
+ /// 텍스트 길이 변경(필드 값 삽입)에 맞게 오프셋을 재계산한다.
+ pub(crate) fn rebuild_char_offsets(para: &mut Paragraph) {
+-    rebuild_char_offsets_with_leading_controls(para, None);
++    rebuild_char_offsets_with_control_layout(para, None);
+ }
+ 
+-/// `leading_controls` is captured before an inactive field-start insertion.
+-/// Its raw leading gap can contain FIELD_END slots, which are not controls.
+-pub(crate) fn rebuild_char_offsets_with_leading_controls(
++pub(crate) fn field_control_positions(para: &Paragraph) -> Vec<(usize, bool)> {
++    let chars: Vec<_> = para.text.chars().collect();
++    let mut used_placeholders = vec![false; chars.len()];
++    para.control_text_positions()
++        .into_iter()
++        .enumerate()
++        .map(|(index, position)| {
++            if matches!(
++                para.controls.get(index),
++                Some(Control::AutoNumber(_) | Control::NewNumber(_))
++            ) {
++                // Number controls may share their eight stream units with a visible
++                // space placeholder. A normal space plus control gaps is 1 mod 8;
++                // a placeholder plus gaps is 0 mod 8, including a following END.
++                for candidate in [Some(position), position.checked_sub(1)]
++                    .into_iter()
++                    .flatten()
++                {
++                    let end = para
++                        .char_offsets
++                        .get(candidate + 1)
++                        .copied()
++                        .unwrap_or(para.char_count.saturating_sub(1));
++                    let span = para
++                        .char_offsets
++                        .get(candidate)
++                        .and_then(|&start| end.checked_sub(start));
++                    if chars.get(candidate) == Some(&' ')
++                        && !used_placeholders[candidate]
++                        && span.is_some_and(|units| units >= 8 && units.is_multiple_of(8))
++                    {
++                        used_placeholders[candidate] = true;
++                        return (candidate, true);
++                    }
++                }
++            }
++            (position, false)
++        })
++        .collect()
++}
++
++/// Original control positions are captured once before an inactive field-start
++/// insertion. END slots are reconstructed separately from field ranges.
++pub(crate) fn rebuild_char_offsets_with_control_layout(
+     para: &mut Paragraph,
+-    leading_controls: Option<usize>,
++    insertion: Option<(&[(usize, bool)], usize, usize, usize)>,
+ ) {
+     let text_chars: Vec<char> = para.text.chars().collect();
+     let text_len = text_chars.len();
+ 
+     // 원본 char_offsets에서 첫 문자 이전 컨트롤 수 추정
+     // (원본 gap / 8 = 컨트롤 수)
+-    let original_leading = leading_controls
++    let original_leading = insertion
++        .map(|_| 0)
+         .unwrap_or_else(|| {
+             if !para.char_offsets.is_empty() {
+                 para.char_offsets[0] as usize / 8
+@@ -2786,39 +2852,50 @@ pub(crate) fn rebuild_char_offsets_with_leading_controls(
+         })
+         .min(para.controls.len());
+ 
+-    // A formerly leading BEGIN may now follow outside prefix text. Replay
+-    // its entire leading suffix there: controls inside that field must not
+-    // escape in front of BEGIN. SecPr/ColPr and an outer field stay in place.
+-    let ctrls_before_text = if leading_controls.is_some() {
+-        para.field_ranges
+-            .iter()
+-            .filter(|fr| fr.control_idx < original_leading && fr.start_char_idx > 0)
+-            .map(|fr| fr.control_idx)
+-            .min()
+-            .unwrap_or(original_leading)
++    let ctrls_before_text = if insertion.is_some() {
++        0
+     } else {
+         original_leading
+     };
+-
+-    // FIELD_BEGIN: 이미 char_offsets의 첫 갭에 포함된 선행 컨트롤은 보존하고,
+-    // 새로 삽입된 시작 위치 필드는 첫 문자 앞에도 갭을 추가해야 한다.
+-    let mut field_begin_at: Vec<usize> = vec![0; text_len + 1];
+-    for fr in &para.field_ranges {
+-        if fr.control_idx >= original_leading {
+-            let idx = fr.start_char_idx.min(text_len);
+-            field_begin_at[idx] += 1;
++    let mut control_at: Vec<usize> = vec![0; text_len + 1];
++    let mut number_placeholder_at = vec![false; text_len];
++    if let Some((positions, at, inserted_len, first_moved)) = insertion {
++        let mut field_starts = vec![None; positions.len()];
++        for field in &para.field_ranges {
++            if let Some(start) = field_starts.get_mut(field.control_idx) {
++                if start.is_none() {
++                    *start = Some(field.start_char_idx);
++                }
++            }
+         }
+-    }
+-    let mut suffix_at = 0;
+-    for control_idx in ctrls_before_text..original_leading {
+-        if let Some(fr) = para
+-            .field_ranges
+-            .iter()
+-            .find(|fr| fr.control_idx == control_idx)
+-        {
+-            suffix_at = fr.start_char_idx.min(text_len);
++        // Preserve non-leading controls on repeated boundary input as well.
++        // Only the suffix after the moved BEGIN shares the prefix's affinity;
++        // SecPr/ColPr and controls before an active outer/inner boundary stay.
++        for (control_idx, &(position, visible_placeholder)) in positions.iter().enumerate() {
++            if visible_placeholder {
++                let shifted =
++                    position.saturating_add(if position >= at { inserted_len } else { 0 });
++                if let Some(placeholder) = number_placeholder_at.get_mut(shifted) {
++                    *placeholder = true;
++                    continue;
++                }
++            }
++            let position = if let Some(field_start) = field_starts[control_idx] {
++                field_start
++            } else if position > at || (position == at && control_idx >= first_moved) {
++                position.saturating_add(inserted_len)
++            } else {
++                position
++            };
++            control_at[position.min(text_len)] += 1;
++        }
++    } else {
++        // Other callers retain the existing leading-control reconstruction.
++        for fr in &para.field_ranges {
++            if fr.control_idx >= original_leading {
++                control_at[fr.start_char_idx.min(text_len)] += 1;
++            }
+         }
+-        field_begin_at[suffix_at] += 1;
+     }
+ 
+     // FIELD_END 수: field_ranges에서 end가 텍스트 범위 내인 것
+@@ -2830,8 +2907,7 @@ pub(crate) fn rebuild_char_offsets_with_leading_controls(
+ 
+     if text_len == 0 {
+         para.char_offsets = Vec::new();
+-        para.char_count =
+-            ((ctrls_before_text + field_begin_at[0] + field_end_at[0]) * 8 + 1) as u32;
++        para.char_count = ((ctrls_before_text + control_at[0] + field_end_at[0]) * 8 + 1) as u32;
+         return;
+     }
+ 
+@@ -2840,26 +2916,61 @@ pub(crate) fn rebuild_char_offsets_with_leading_controls(
+ 
+     for (i, ch) in text_chars.iter().enumerate() {
+         // 이 문자 앞에 FIELD_BEGIN 컨트롤 갭 삽입
+-        offset += field_begin_at[i] as u32 * 8;
++        offset += control_at[i] as u32 * 8;
+         // 이 문자 앞에 FIELD_END 마커 갭 삽입
+         offset += field_end_at[i] as u32 * 8;
+ 
+         new_offsets.push(offset);
+ 
+-        let char_size = match *ch {
+-            '\t' => 8,
+-            '\n' | '\u{00A0}' => 1,
+-            c => {
+-                let mut buf = [0u16; 2];
+-                c.encode_utf16(&mut buf).len() as u32
++        let char_size = if number_placeholder_at[i] {
++            8
++        } else {
++            match *ch {
++                '\t' => 8,
++                '\n' | '\u{00A0}' => 1,
++                c => {
++                    let mut buf = [0u16; 2];
++                    c.encode_utf16(&mut buf).len() as u32
++                }
+             }
+         };
+         offset += char_size;
+     }
+ 
+     // 텍스트 뒤에 위치한 빈 필드/필드 끝 마커와 문단 끝 마커를 char_count에 반영한다.
+-    offset += field_begin_at[text_len] as u32 * 8;
++    offset += control_at[text_len] as u32 * 8;
+     offset += field_end_at[text_len] as u32 * 8;
++
++    // Inserting before a field moves its BEGIN and following controls
++    // behind the new prefix. Paragraph insertion already moves marks at/after
++    // the old text position, but marks inside that control gap still need the
++    // prefix's stream width. A mark exactly before the moved BEGIN keeps its
++    // affinity: the new prefix remains inside that mark's range.
++    if let Some((_, at, inserted_len, _)) = insertion {
++        if let (Some(&old_first), Some(&new_first)) =
++            (para.char_offsets.get(at), new_offsets.get(at))
++        {
++            let prefix_units =
++                text_chars
++                    .iter()
++                    .skip(at)
++                    .take(inserted_len)
++                    .fold(0u32, |units, ch| {
++                        units.saturating_add(if *ch == '\t' {
++                            8
++                        } else {
++                            ch.len_utf16() as u32
++                        })
++                    });
++            for mark in &mut para.markpen_marks {
++                if let Some(position) = mark.utf16_pos {
++                    if new_first < position && position < old_first {
++                        mark.utf16_pos = Some(position.saturating_add(prefix_units));
++                    }
++                }
++            }
++        }
++    }
+     para.char_count = offset + 1;
+     para.char_offsets = new_offsets;
+ }
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -2,7 +2,7 @@
+ 
+ use super::super::helpers::get_textbox_from_shape;
+ use super::super::queries::field_query::{
+-    rebuild_char_offsets, rebuild_char_offsets_with_leading_controls,
++    field_control_positions, rebuild_char_offsets, rebuild_char_offsets_with_control_layout,
+ };
+ use super::super::queries::rendering::FocusedPageTreePatch;
+ use super::formatting::restore_para_meta;
+@@ -899,7 +899,57 @@ struct FieldStartInsertion {
+     control_idx: usize,
+     start_char_idx: usize,
+     end_char_idx: usize,
+-    leading_control_count: usize,
++}
++
++struct FieldStartInsertions {
++    targets: Vec<FieldStartInsertion>,
++    control_positions: Option<Vec<(usize, bool)>>,
++    char_offset: usize,
++    within_text: bool,
++}
++
++impl FieldStartInsertions {
++    fn rebuild_after_insertion(
++        &self,
++        para: &mut Paragraph,
++        inserted_len: usize,
++        after_inline_control: bool,
++    ) {
++        if let Some(positions) = &self.control_positions {
++            let mut first_moved = self
++                .targets
++                .iter()
++                .map(|target| target.control_idx)
++                .min()
++                .unwrap_or(usize::MAX);
++            if self.within_text && !after_inline_control {
++                for (index, &(position, _)) in positions.iter().enumerate() {
++                    if position == self.char_offset
++                        && matches!(
++                            para.controls.get(index),
++                            Some(
++                                Control::Shape(_)
++                                    | Control::Table(_)
++                                    | Control::Picture(_)
++                                    | Control::Equation(_)
++                                    | Control::Footnote(_)
++                                    | Control::Endnote(_)
++                                    | Control::AutoNumber(_)
++                            )
++                        )
++                    {
++                        first_moved = first_moved.min(index);
++                    }
++                }
++            }
++            rebuild_char_offsets_with_control_layout(
++                para,
++                Some((positions, self.char_offset, inserted_len, first_moved)),
++            );
++        } else {
++            rebuild_char_offsets(para);
++        }
++    }
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -1151,9 +1201,9 @@ fn inactive_field_start_insertions(
+     para_idx: usize,
+     cell_path: Option<&[(usize, usize, usize)]>,
+     char_offset: usize,
+-) -> Vec<FieldStartInsertion> {
+-    let mut leading_control_count = None;
+-    para.field_ranges
++) -> FieldStartInsertions {
++    let insertions: Vec<_> = para
++        .field_ranges
+         .iter()
+         .filter_map(|fr| {
+             match para.controls.get(fr.control_idx) {
+@@ -1178,15 +1228,17 @@ fn inactive_field_start_insertions(
+                 control_idx: fr.control_idx,
+                 start_char_idx: fr.start_char_idx,
+                 end_char_idx: fr.end_char_idx,
+-                leading_control_count: *leading_control_count.get_or_insert_with(|| {
+-                    para.control_text_positions()
+-                        .iter()
+-                        .take_while(|&&at| at == 0)
+-                        .count()
+-                }),
+             })
+         })
+-        .collect()
++        .collect();
++    FieldStartInsertions {
++        // Capture before insertion: resetting an inactive end can leave the
++        // raw END gap at a different visible position until slots are rebuilt.
++        control_positions: has_clickhere_field_range(para).then(|| field_control_positions(para)),
++        targets: insertions,
++        char_offset: char_offset.min(para.text.chars().count()),
++        within_text: char_offset <= para.text.chars().count(),
++    }
+ }
+ 
+ fn keep_inactive_field_end_outside(
+@@ -1210,13 +1262,13 @@ fn keep_inactive_field_end_outside(
+ 
+ fn keep_inactive_field_start_outside(
+     para: &mut Paragraph,
+-    insertions: &[FieldStartInsertion],
++    insertions: &FieldStartInsertions,
+     inserted_len: usize,
+ ) {
+-    if inserted_len == 0 || insertions.is_empty() {
++    if inserted_len == 0 || insertions.targets.is_empty() {
+         return;
+     }
+-    for target in insertions {
++    for target in &insertions.targets {
+         if let Some(fr) = para.field_ranges.iter_mut().find(|fr| {
+             fr.control_idx == target.control_idx
+                 && fr.start_char_idx == target.start_char_idx
+@@ -1314,12 +1366,7 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(para) {
+-                rebuild_char_offsets_with_leading_controls(
+-                    para,
+-                    before_insertions
+-                        .first()
+-                        .map(|item| item.leading_control_count),
+-                );
++                before_insertions.rebuild_after_insertion(para, new_chars_count, false);
+             }
+         }
+ 
+@@ -1526,11 +1573,10 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(para) {
+-                rebuild_char_offsets_with_leading_controls(
++                before_insertions.rebuild_after_insertion(
+                     para,
+-                    before_insertions
+-                        .first()
+-                        .map(|item| item.leading_control_count),
++                    new_chars_count,
++                    after_inline_control,
+                 );
+             }
+         };
+@@ -1974,12 +2020,7 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(cell_para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(cell_para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(cell_para) {
+-                rebuild_char_offsets_with_leading_controls(
+-                    cell_para,
+-                    before_insertions
+-                        .first()
+-                        .map(|item| item.leading_control_count),
+-                );
++                before_insertions.rebuild_after_insertion(cell_para, new_chars_count, false);
+             }
+         }
+         debug_assert_eq!(deleted_count, delete_count);
+@@ -5903,12 +5944,7 @@ impl DocumentCore {
+         keep_inactive_field_start_outside(cell_para, &before_insertions, new_chars_count);
+         keep_inactive_field_end_outside(cell_para, &outside_insertions, new_chars_count);
+         if has_clickhere_field_range(cell_para) {
+-            rebuild_char_offsets_with_leading_controls(
+-                cell_para,
+-                before_insertions
+-                    .first()
+-                    .map(|item| item.leading_control_count),
+-            );
++            before_insertions.rebuild_after_insertion(cell_para, new_chars_count, false);
+         }
+ 
+         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -2109,7 +2109,8 @@ impl Paragraph {
+             // 남기며 8 코드 유닛을 점유하지만(HWP5 `0x09`, HWPX `'\t'` 폭 8) `controls[]` 에는
+             // 들어가지 않으므로, stride 만 보면 탭이 컨트롤 자리를 가로채 반대 방향으로 어순이
+             // 깨진다.
+-            //   (1) 이 글자의 stride 가 정확히 8 — 일반 글자는 자기 폭 + 8k 라 8 이 될 수 없다
++            //   (1) stride가 8의 양의 배수 — 번호 뒤 BEGIN/END 등의 갭도 포함한다.
++            //       일반 공백은 자기 폭 + 8k 이므로 항상 1 mod 8이다.
+             //   (2) 그 글자가 자동번호 placeholder 인 공백
+             //   (3) 지금 자리를 기다리는 컨트롤이 번호 컨트롤
+             // (3) 덕분에 HWPX `newNum`(placeholder 없이 순수 8 갭)은 종전 경로를 그대로 탄다.
+@@ -2117,16 +2118,17 @@ impl Paragraph {
+                 self.controls.get(positions.len()),
+                 Some(Control::AutoNumber(_) | Control::NewNumber(_))
+             );
+-            if pending_is_number_control
++            let number_placeholder = pending_is_number_control
+                 && char_width == 1
+                 && chars.get(i) == Some(&' ')
+-                && next_off == current_off + 8
+-            {
++                && next_off > current_off
++                && (next_off - current_off).is_multiple_of(8);
++            if number_placeholder {
+                 positions.push(i);
+-                continue;
+             }
+-            if next_off > current_off + char_width {
+-                let gap = next_off - current_off - char_width;
++            let stream_char_width = if number_placeholder { 8 } else { char_width };
++            if next_off > current_off + stream_char_width {
++                let gap = next_off - current_off - stream_char_width;
+                 let n_ctrls = (gap / 8).saturating_sub(hidden_slots_before(i + 1));
+                 for _ in 0..n_ctrls {
+                     if positions.len() >= total_controls {
+diff --git a/src/serializer/body_text.rs b/src/serializer/body_text.rs
+--- a/src/serializer/body_text.rs
++++ b/src/serializer/body_text.rs
+@@ -961,7 +961,17 @@ fn serialize_para_text(para: &Paragraph) -> ParaTextResult {
+         // ③-b 갭을 채우고 나서 자리표시자를 다시 묻는다 — 위 첫 물음은 선두 예약 갭
+         //     때문에 실패했을 수 있다. 여기서 걸리면 `ctrl_idx` 가 갭을 채운 만큼 앞으로
+         //     가 있어, 자리표시자가 **자기 컨트롤**과 짝지어진다(#4957).
+-        if is_placeholder(prev_end, ctrl_idx, true) {
++        // A number placeholder can follow BEGIN/section/control gaps too.
++        // Unlike a genuine space (1 + 8k units), its own eight units plus
++        // following control gaps form a positive multiple of eight. Keep this
++        // stronger evidence on the second check to preserve #3495's spaces.
++        let number_placeholder_after_gap = *ch == ' '
++            && next_offset
++                .unwrap_or_else(|| para.char_count.saturating_sub(1))
++                .checked_sub(offset)
++                .is_some_and(|stride| stride >= 8 && stride.is_multiple_of(8))
++            && is_placeholder(prev_end, ctrl_idx, false);
++        if is_placeholder(prev_end, ctrl_idx, true) || number_placeholder_after_gap {
+             let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
+             push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id);
+             ctrl_idx += 1;
+diff --git a/tests/cases/wenote_clickhere_markpen_prefix.rs b/tests/cases/wenote_clickhere_markpen_prefix.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/cases/wenote_clickhere_markpen_prefix.rs
+@@ -0,0 +1,940 @@
++//! Raw highlight positions must follow a relocated leading field control gap.
++//! Marker order, rather than a screen baseline, defines prefix membership.
++
++use rhwp::document_core::DocumentCore;
++use serde_json::Value;
++use std::io::{Cursor, Read, Write};
++
++const BEGIN_END: &str = "</hp:fieldBegin></hp:ctrl>";
++const FIELD_END: &str = "<hp:ctrl><hp:fieldEnd beginIDRef=\"1\"/></hp:ctrl>";
++const MARK_BEGIN: &str = "<hp:t><hp:markpenBegin color=\"#FFFF00\"/></hp:t>";
++const MARK_END: &str = "<hp:t><hp:markpenEnd/></hp:t>";
++const BOOKMARK: &str = "<hp:ctrl><hp:bookmark name=\"inside\"/></hp:ctrl>";
++
++fn body() -> DocumentCore {
++    let mut core = DocumentCore::new_empty();
++    core.create_blank_document_native().unwrap();
++    core.insert_text_native(0, 0, 0, "tail").unwrap();
++    core.insert_click_here_field_at(0, 0, 0, "guide", "", "AUDIT", true)
++        .unwrap();
++    core.set_field_value_by_name("AUDIT", "FIELD").unwrap();
++    core.clear_active_field();
++    DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
++}
++
++fn rewrite(core: &DocumentCore, edit: impl FnOnce(String) -> String) -> DocumentCore {
++    let mut input = zip::ZipArchive::new(Cursor::new(core.export_hwpx_native().unwrap())).unwrap();
++    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
++    let mut edit = Some(edit);
++    for i in 0..input.len() {
++        let mut entry = input.by_index(i).unwrap();
++        let mut bytes = Vec::new();
++        entry.read_to_end(&mut bytes).unwrap();
++        if entry.name() == "Contents/section0.xml" {
++            bytes = edit.take().unwrap()(String::from_utf8(bytes).unwrap()).into_bytes();
++        }
++        output
++            .start_file(
++                entry.name(),
++                zip::write::SimpleFileOptions::default().compression_method(entry.compression()),
++            )
++            .unwrap();
++        output.write_all(&bytes).unwrap();
++    }
++    assert!(edit.is_none());
++    DocumentCore::from_bytes(&output.finish().unwrap().into_inner()).unwrap()
++}
++
++#[derive(Clone, Copy)]
++enum BeginPosition {
++    BeforeField,
++    BeforeBookmark,
++    AfterBookmark,
++}
++
++fn fixture(position: BeginPosition) -> DocumentCore {
++    marked(&body(), position)
++}
++
++fn marked(core: &DocumentCore, position: BeginPosition) -> DocumentCore {
++    rewrite(core, |xml| {
++        let mut xml = xml.replacen(FIELD_END, &format!("{MARK_END}{FIELD_END}"), 1);
++        match position {
++            BeginPosition::BeforeField => {
++                xml = xml.replacen(
++                    "<hp:ctrl><hp:fieldBegin",
++                    &format!("{MARK_BEGIN}<hp:ctrl><hp:fieldBegin"),
++                    1,
++                );
++                xml.replacen(BEGIN_END, &format!("{BEGIN_END}{BOOKMARK}"), 1)
++            }
++            BeginPosition::BeforeBookmark => {
++                xml.replacen(BEGIN_END, &format!("{BEGIN_END}{MARK_BEGIN}{BOOKMARK}"), 1)
++            }
++            BeginPosition::AfterBookmark => {
++                xml.replacen(BEGIN_END, &format!("{BEGIN_END}{BOOKMARK}{MARK_BEGIN}"), 1)
++            }
++        }
++    })
++}
++
++fn coverage(core: &mut DocumentCore, count: usize) -> Vec<bool> {
++    let svg = core.render_page_svg_native(0).unwrap();
++    let xml = roxmltree::Document::parse(&svg).unwrap();
++    let rectangles = xml
++        .descendants()
++        .filter(|node| {
++            node.has_tag_name("rect")
++                && node
++                    .attribute("fill")
++                    .is_some_and(|value| value.eq_ignore_ascii_case("#ffff00"))
++        })
++        .map(|node| {
++            ["x", "y", "width", "height"]
++                .map(|key| node.attribute(key).unwrap().parse::<f64>().unwrap())
++        })
++        .collect::<Vec<_>>();
++    let carets = (0..=count)
++        .map(|at| {
++            serde_json::from_str::<Value>(&core.get_cursor_rect_native(0, 0, at).unwrap()).unwrap()
++        })
++        .collect::<Vec<_>>();
++    (0..count)
++        .map(|at| {
++            let x =
++                (carets[at]["x"].as_f64().unwrap() + carets[at + 1]["x"].as_f64().unwrap()) / 2.0;
++            let y =
++                carets[at]["y"].as_f64().unwrap() + carets[at]["height"].as_f64().unwrap() / 2.0;
++            rectangles.iter().any(|[rx, ry, width, height]| {
++                x >= *rx && x < rx + width && y >= *ry && y < ry + height
++            })
++        })
++        .collect()
++}
++
++fn painted_field_letters(core: &mut DocumentCore) -> Vec<bool> {
++    let svg = core.render_page_svg_native(0).unwrap();
++    let xml = roxmltree::Document::parse(&svg).unwrap();
++    let rectangles = xml
++        .descendants()
++        .filter(|node| {
++            node.has_tag_name("rect")
++                && node
++                    .attribute("fill")
++                    .is_some_and(|fill| fill.eq_ignore_ascii_case("#ffff00"))
++        })
++        .map(|node| {
++            ["x", "y", "width", "height"]
++                .map(|key| node.attribute(key).unwrap().parse::<f64>().unwrap())
++        })
++        .collect::<Vec<_>>();
++    xml.descendants()
++        .filter(|node| node.has_tag_name("text"))
++        .flat_map(|node| {
++            let content = node.text().unwrap_or("");
++            let size = node.attribute("font-size").unwrap().parse::<f64>().unwrap();
++            let x = node.attribute("x").unwrap().parse::<f64>().unwrap();
++            let y = node.attribute("y").unwrap().parse::<f64>().unwrap() - size / 2.0;
++            let width = node
++                .attribute("textLength")
++                .and_then(|value| value.parse::<f64>().ok())
++                .unwrap_or(size * content.chars().count() as f64);
++            content
++                .chars()
++                .enumerate()
++                .filter(|(_, ch)| "FIELD".contains(*ch))
++                .map(|(index, _)| {
++                    let x = x + width * (index as f64 + 0.5) / content.chars().count() as f64;
++                    rectangles
++                        .iter()
++                        .any(|[rx, ry, w, h]| x >= *rx && x < rx + w && y >= *ry && y < ry + h)
++                })
++                .collect::<Vec<_>>()
++        })
++        .collect()
++}
++
++fn assert_saved_coverage(
++    core: &mut DocumentCore,
++    prefix_len: usize,
++    prefix_painted: bool,
++    highlighted_field_len: usize,
++) {
++    let expected = [
++        vec![prefix_painted; prefix_len],
++        vec![true; highlighted_field_len],
++        vec![false; 5 - highlighted_field_len],
++    ]
++    .concat();
++    assert_eq!(
++        coverage(core, prefix_len + 5),
++        expected,
++        "live Native SVG coverage"
++    );
++    let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++    for bytes in [
++        core.export_hwp_native().unwrap(),
++        core.export_hwpx_native().unwrap(),
++    ] {
++        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
++        assert_eq!(
++            serde_json::from_str::<Value>(&reopened.get_field_list_json()).unwrap(),
++            fields
++        );
++        assert_eq!(
++            coverage(&mut reopened, prefix_len + 5),
++            expected,
++            "fresh saved Native SVG coverage"
++        );
++    }
++}
++
++#[test]
++fn marker_after_begin_follows_long_ascii_and_unicode_prefix() {
++    for prefix in ["0123456789AB", "가🦦나ABCDE12345", "X\tY"] {
++        for local in [false, true] {
++            if local && prefix.contains('\t') {
++                continue;
++            }
++            let prefix = if local {
++                if prefix.is_ascii() {
++                    "01234567"
++                } else {
++                    "가🦦나ABCDE"
++                }
++            } else {
++                prefix
++            };
++            let mut core = fixture(BeginPosition::BeforeBookmark);
++            assert_eq!(
++                coverage(&mut core, 5),
++                vec![true; 5],
++                "source positive control"
++            );
++            if local {
++                core.replace_body_text_local_native(0, 0, 0, 0, prefix)
++                    .unwrap();
++            } else {
++                core.insert_text_native(0, 0, 0, prefix).unwrap();
++            }
++            let paragraph = &core.document().sections[0].paragraphs[0];
++            assert_eq!(
++                paragraph.markpen_marks[0].utf16_pos,
++                Some(paragraph.char_offsets[prefix.chars().count()] - 8)
++            );
++            assert_saved_coverage(&mut core, prefix.chars().count(), false, 5);
++        }
++    }
++}
++
++#[test]
++fn marker_before_begin_keeps_prefix_inside_its_original_range() {
++    let mut core = fixture(BeginPosition::BeforeField);
++    core.insert_text_native(0, 0, 0, "0123456789AB").unwrap();
++    assert_saved_coverage(&mut core, 12, true, 5);
++}
++
++#[test]
++fn marker_at_original_text_boundary_is_not_shifted_twice() {
++    let mut core = fixture(BeginPosition::AfterBookmark);
++    core.insert_text_native(0, 0, 0, "0123456789AB").unwrap();
++    assert_saved_coverage(&mut core, 12, false, 5);
++}
++
++#[test]
++fn active_outer_marker_before_or_after_inner_begin_preserves_affinity() {
++    for before_inner in [false, true] {
++        let mut core = rewrite(&body(), |xml| {
++            let start = xml.find("<hp:ctrl><hp:fieldBegin").unwrap();
++            let end = start + xml[start..].find(BEGIN_END).unwrap() + BEGIN_END.len();
++            let inner = xml[start..end]
++                .replace("id=\"1\"", "id=\"9001\"")
++                .replace("AUDIT", "INNER");
++            let controls = if before_inner {
++                format!("{MARK_BEGIN}{inner}{BOOKMARK}")
++            } else {
++                format!("{inner}{MARK_BEGIN}{BOOKMARK}")
++            };
++            let xml = format!("{}{}{}", &xml[..end], controls, &xml[end..]);
++            xml.replacen("<hp:t>FIELD</hp:t>", &format!("<hp:t>FI</hp:t>{MARK_END}<hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl><hp:t>ELD</hp:t>"), 1)
++        });
++        assert!(core.set_active_field(0, 0, 4));
++        let selected: Value = serde_json::from_str(&core.get_field_info_at(0, 0, 4)).unwrap();
++        assert_eq!(selected["fieldId"], 1);
++        core.insert_text_native(0, 0, 0, "0123456789AB").unwrap();
++        assert_saved_coverage(&mut core, 12, before_inner, 2);
++    }
++}
++
++#[test]
++fn leading_empty_end_before_or_after_marker_keeps_slot_order() {
++    for before_end in [false, true] {
++        let mut core = rewrite(&body(), |xml| {
++            let start = xml.find("<hp:ctrl><hp:fieldBegin").unwrap();
++            let end = start + xml[start..].find(BEGIN_END).unwrap() + BEGIN_END.len();
++            let empty = xml[start..end]
++                .replace("id=\"1\"", "id=\"9001\"")
++                .replace("AUDIT", "EMPTY");
++            let empty_end = "<hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl>";
++            let controls = if before_end {
++                format!("{empty}{MARK_BEGIN}{empty_end}")
++            } else {
++                format!("{empty}{empty_end}{MARK_BEGIN}")
++            };
++            let xml = format!("{}{}{}", &xml[..start], controls, &xml[start..]);
++            xml.replacen(FIELD_END, &format!("{MARK_END}{FIELD_END}"), 1)
++        });
++        core.clear_active_field();
++        core.insert_text_native(0, 0, 0, "0123456789AB").unwrap();
++        assert_saved_coverage(&mut core, 12, before_end, 5);
++    }
++}
++
++#[test]
++fn ordinary_inside_insertion_keeps_existing_highlight_and_field() {
++    let mut core = fixture(BeginPosition::BeforeBookmark);
++    core.insert_text_native(0, 0, 2, "0123456789AB").unwrap();
++    assert_eq!(coverage(&mut core, 17), vec![true; 17]);
++    for bytes in [
++        core.export_hwp_native().unwrap(),
++        core.export_hwpx_native().unwrap(),
++    ] {
++        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
++        assert_eq!(coverage(&mut reopened, 17), vec![true; 17]);
++    }
++}
++
++#[test]
++fn repeated_body_boundary_input_preserves_fields_bookmarks_and_highlights() {
++    for local in [false, true] {
++        for middle in [false, true] {
++            for chunks in [
++                vec!["012345".to_string(), "6789AB".to_string()],
++                "0123456789AB".chars().map(|ch| ch.to_string()).collect(),
++                "가🦦나ABCDE12345"
++                    .chars()
++                    .map(|ch| ch.to_string())
++                    .collect(),
++            ] {
++                let mut core = fixture(BeginPosition::BeforeBookmark);
++                let mut at = 0;
++                if middle {
++                    core.insert_text_native(0, 0, 0, "before ").unwrap();
++                    at = 7;
++                }
++                for chunk in chunks {
++                    if local {
++                        core.replace_body_text_local_native(0, 0, at, 0, &chunk)
++                            .unwrap();
++                    } else {
++                        core.insert_text_native(0, 0, at, &chunk).unwrap();
++                    }
++                    at += chunk.chars().count();
++                    assert_saved_coverage(&mut core, at, false, 5);
++                    let paragraph = &core.document().sections[0].paragraphs[0];
++                    assert_eq!(
++                        paragraph
++                            .controls
++                            .iter()
++                            .filter(|control| matches!(
++                                control,
++                                rhwp::model::control::Control::Bookmark(_)
++                            ))
++                            .count(),
++                        1
++                    );
++                    assert_eq!(paragraph.control_text_positions().last(), Some(&at));
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn inside_and_active_or_inactive_end_edits_keep_nonleading_control_slots() {
++    for local in [false, true] {
++        for (at, active, highlighted) in [(3, false, 6), (1, true, 6), (6, true, 5), (6, false, 5)]
++        {
++            let mut core = fixture(BeginPosition::BeforeBookmark);
++            core.insert_text_native(0, 0, 0, "A").unwrap();
++            if active {
++                assert!(core.set_active_field(0, 0, at));
++            }
++            if local {
++                core.replace_body_text_local_native(0, 0, at, 0, "Z")
++                    .unwrap();
++            } else {
++                core.insert_text_native(0, 0, at, "Z").unwrap();
++            }
++            let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["startCharIdx"], 1);
++            assert_eq!(
++                fields[0]["endCharIdx"],
++                if at == 6 && !active { 6 } else { 7 }
++            );
++            let expected = [
++                vec![false],
++                vec![true; highlighted],
++                vec![false; 6 - highlighted],
++            ]
++            .concat();
++            assert_eq!(coverage(&mut core, 7), expected);
++            for bytes in [
++                core.export_hwp_native().unwrap(),
++                core.export_hwpx_native().unwrap(),
++            ] {
++                let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&reopened.get_field_list_json()).unwrap(),
++                    fields
++                );
++                assert_eq!(coverage(&mut reopened, 7), expected);
++                assert_eq!(
++                    reopened.document().sections[0].paragraphs[0].controls.len(),
++                    core.document().sections[0].paragraphs[0].controls.len()
++                );
++            }
++        }
++    }
++}
++
++fn cell_field(nested: bool) -> (DocumentCore, usize, Vec<(usize, usize, usize)>) {
++    use rhwp::model::control::Control;
++    let mut core = DocumentCore::new_empty();
++    core.create_blank_document_native().unwrap();
++    let outer: Value =
++        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 2).unwrap()).unwrap();
++    let host = outer["paraIdx"].as_u64().unwrap() as usize;
++    let outer_control = core.document().sections[0].paragraphs[host]
++        .controls
++        .iter()
++        .position(|control| matches!(control, Control::Table(_)))
++        .unwrap();
++    let path = if nested {
++        let source_para = core.document().sections[0].paragraphs.len() - 1;
++        let source: Value =
++            serde_json::from_str(&core.create_table_native(0, source_para, 0, 1, 2).unwrap())
++                .unwrap();
++        let source_host = source["paraIdx"].as_u64().unwrap() as usize;
++        let source_control = core.document().sections[0].paragraphs[source_host]
++            .controls
++            .iter()
++            .position(|control| matches!(control, Control::Table(_)))
++            .unwrap();
++        core.copy_control_native(0, source_host, &[], source_control)
++            .unwrap();
++        core.paste_internal_in_cell_native(0, host, outer_control, 0, 0, 0)
++            .unwrap();
++        vec![(outer_control, 0, 0), (0, 0, 0)]
++    } else {
++        vec![(outer_control, 0, 0)]
++    };
++    core.insert_text_in_cell_by_path(0, host, &path, 0, "tail")
++        .unwrap();
++    core.insert_click_here_field_at_by_path(0, host, &path, 0, "guide", "", "AUDIT", true)
++        .unwrap();
++    core.set_field_value_by_name("AUDIT", "FIELD").unwrap();
++    core.clear_active_field();
++    (marked(&core, BeginPosition::BeforeBookmark), host, path)
++}
++
++#[test]
++fn repeated_flat_and_nested_cell_input_preserves_saved_field_and_marker_positions() {
++    for nested in [false, true] {
++        let (mut core, host, path) = cell_field(nested);
++        let mut at = 0;
++        for chunk in ["가", "🦦", "012345", "6789AB"] {
++            core.insert_text_in_cell_by_path(0, host, &path, at, chunk)
++                .unwrap();
++            at += chunk.chars().count();
++            let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["startCharIdx"], at);
++            assert_eq!(fields[0]["value"], "FIELD");
++            assert_eq!(painted_field_letters(&mut core), vec![true; 5]);
++            for bytes in [
++                core.export_hwp_native().unwrap(),
++                core.export_hwpx_native().unwrap(),
++            ] {
++                let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&reopened.get_field_list_json()).unwrap(),
++                    fields
++                );
++                let mut original = &core.document().sections[0].paragraphs[host];
++                let mut loaded = &reopened.document().sections[0].paragraphs[host];
++                for &(control_idx, cell_idx, para_idx) in &path {
++                    let rhwp::model::control::Control::Table(table) =
++                        &original.controls[control_idx]
++                    else {
++                        panic!("original table")
++                    };
++                    let rhwp::model::control::Control::Table(saved_table) =
++                        &loaded.controls[control_idx]
++                    else {
++                        panic!("saved table")
++                    };
++                    original = &table.cells[cell_idx].paragraphs[para_idx];
++                    loaded = &saved_table.cells[cell_idx].paragraphs[para_idx];
++                }
++                assert_eq!(loaded.controls.len(), original.controls.len());
++                assert_eq!(loaded.markpen_marks, original.markpen_marks);
++                assert_eq!(loaded.char_offsets, original.char_offsets);
++                assert_eq!(loaded.control_text_positions().last(), Some(&at));
++                assert_eq!(
++                    original.markpen_marks[0].utf16_pos,
++                    Some(original.char_offsets[at] - 8)
++                );
++                assert_eq!(painted_field_letters(&mut reopened), vec![true; 5]);
++            }
++        }
++    }
++}
++
++#[test]
++fn auto_number_placeholder_and_control_share_exactly_eight_stream_units() {
++    for before_field in [false, true] {
++        let mut core = rewrite(&fixture(BeginPosition::BeforeBookmark), |xml| {
++            let number = "<hp:ctrl><hp:autoNum num=\"1\" numType=\"PAGE\"/></hp:ctrl>";
++            if before_field {
++                xml.replacen(
++                    "<hp:ctrl><hp:fieldBegin",
++                    &format!("{number}<hp:ctrl><hp:fieldBegin"),
++                    1,
++                )
++            } else {
++                xml.replacen(BEGIN_END, &format!("{BEGIN_END}{number}"), 1)
++            }
++        });
++        let initial = core.document().sections[0].paragraphs[0].clone();
++        let initial_fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++        let at = initial_fields[0]["startCharIdx"].as_u64().unwrap() as usize;
++        for chunk in ["가", "🦦", "0123456789AB"] {
++            let current: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            let at = current[0]["startCharIdx"].as_u64().unwrap() as usize;
++            core.insert_text_native(0, 0, at, chunk).unwrap();
++        }
++        let prefix_chars = 14;
++        let prefix_units = 15;
++        let paragraph = &core.document().sections[0].paragraphs[0];
++        assert_eq!(paragraph.char_count, initial.char_count + prefix_units);
++        for (index, &offset) in initial.char_offsets.iter().enumerate() {
++            let shifted_index = index + if index >= at { prefix_chars } else { 0 };
++            assert_eq!(
++                paragraph.char_offsets[shifted_index],
++                offset + if index >= at { prefix_units } else { 0 }
++            );
++        }
++        let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++        assert_eq!(fields[0]["value"], initial_fields[0]["value"]);
++        for bytes in [
++            core.export_hwp_native().unwrap(),
++            core.export_hwpx_native().unwrap(),
++        ] {
++            let mut loaded = DocumentCore::from_bytes(&bytes).unwrap();
++            assert_eq!(
++                serde_json::from_str::<Value>(&loaded.get_field_list_json()).unwrap(),
++                fields
++            );
++            let saved = &loaded.document().sections[0].paragraphs[0];
++            assert_eq!(saved.char_count, paragraph.char_count);
++            assert_eq!(saved.char_offsets, paragraph.char_offsets);
++            assert_eq!(saved.controls.len(), paragraph.controls.len());
++            assert_eq!(painted_field_letters(&mut loaded), vec![true; 5]);
++        }
++    }
++}
++
++#[test]
++fn replacing_field_values_preserves_nonleading_bookmark_for_all_lengths() {
++    for cell in [None, Some(false), Some(true)] {
++        for value in ["VALUE", "X", "EXTENDED_VALUE", "", "가🦦나"] {
++            let (mut core, path) = if let Some(nested) = cell {
++                let (mut core, host, path) = cell_field(nested);
++                core.insert_text_in_cell_by_path(0, host, &path, 0, "A")
++                    .unwrap();
++                (core, Some((host, path)))
++            } else {
++                let mut core = fixture(BeginPosition::BeforeBookmark);
++                core.insert_text_native(0, 0, 0, "A").unwrap();
++                (core, None)
++            };
++            core.set_field_value_by_name("AUDIT", value).unwrap();
++            let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["startCharIdx"], 1);
++            assert_eq!(fields[0]["endCharIdx"], 1 + value.chars().count());
++            assert_eq!(fields[0]["value"], value);
++            for bytes in [
++                core.export_hwp_native().unwrap(),
++                core.export_hwpx_native().unwrap(),
++            ] {
++                let reopened = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&reopened.get_field_list_json()).unwrap(),
++                    fields
++                );
++                let mut paragraph = &reopened.document().sections[0].paragraphs
++                    [path.as_ref().map(|(host, _)| *host).unwrap_or(0)];
++                if let Some((_, path)) = &path {
++                    for &(control_idx, cell_idx, para_idx) in path {
++                        let rhwp::model::control::Control::Table(table) =
++                            &paragraph.controls[control_idx]
++                        else {
++                            panic!("saved table")
++                        };
++                        paragraph = &table.cells[cell_idx].paragraphs[para_idx];
++                    }
++                }
++                assert_eq!(
++                    paragraph
++                        .controls
++                        .iter()
++                        .filter(|control| matches!(
++                            control,
++                            rhwp::model::control::Control::Bookmark(_)
++                        ))
++                        .count(),
++                    1
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn logical_input_preserves_both_sides_of_inline_equations_with_or_without_a_start_target() {
++    use rhwp::model::control::Control;
++    use rhwp::wasm_api::HwpDocument;
++    for before_field in [false, true] {
++        let mut core = body();
++        core.insert_equation_native(0, 0, 5, "x", 1000, 0).unwrap();
++        core.clear_active_field();
++        if before_field {
++            core = rewrite(&core, |xml| {
++                let start = xml.find("<hp:equation").unwrap();
++                let end =
++                    start + xml[start..].find("</hp:equation>").unwrap() + "</hp:equation>".len();
++                let control = xml[start..end].to_string();
++                let xml = format!("{}{}", &xml[..start], &xml[end..]);
++                xml.replacen(
++                    "<hp:ctrl><hp:fieldBegin",
++                    &format!("{control}<hp:ctrl><hp:fieldBegin"),
++                    1,
++                )
++            });
++        }
++        let source = core.export_hwpx_native().unwrap();
++        for after in [false, true] {
++            let mut doc = HwpDocument::from_bytes(&source).unwrap();
++            doc.clear_active_field();
++            let logical = if before_field {
++                usize::from(after)
++            } else {
++                5 + usize::from(after)
++            };
++            doc.insert_text_logical(0, 0, logical as u32, "A").unwrap();
++            let paragraph = &doc.document().sections[0].paragraphs[0];
++            let equation = paragraph
++                .controls
++                .iter()
++                .position(|control| matches!(control, Control::Equation(_)))
++                .unwrap();
++            let expected_equation = if before_field {
++                usize::from(!after)
++            } else {
++                5 + usize::from(!after)
++            };
++            assert_eq!(
++                paragraph.control_text_positions()[equation],
++                expected_equation,
++                "before_field={before_field}, after={after}"
++            );
++            let fields: Value = serde_json::from_str(&doc.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["value"], "FIELD");
++            assert_eq!(fields[0]["startCharIdx"], usize::from(before_field));
++            for bytes in [
++                doc.export_hwp_native().unwrap(),
++                doc.export_hwpx_native().unwrap(),
++            ] {
++                let loaded = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&loaded.get_field_list_json()).unwrap(),
++                    fields
++                );
++                let p = &loaded.document().sections[0].paragraphs[0];
++                let equation = p
++                    .controls
++                    .iter()
++                    .position(|control| matches!(control, Control::Equation(_)))
++                    .unwrap();
++                assert_eq!(p.control_text_positions()[equation], expected_equation);
++            }
++        }
++    }
++}
++
++#[test]
++fn logical_input_keeps_a_later_equation_in_place_on_both_sides_of_the_first() {
++    use rhwp::model::control::Control;
++    use rhwp::wasm_api::HwpDocument;
++    let equations = |paragraph: &rhwp::model::paragraph::Paragraph| {
++        paragraph
++            .controls
++            .iter()
++            .zip(paragraph.control_text_positions())
++            .filter_map(|(control, position)| {
++                matches!(control, Control::Equation(_)).then_some(position)
++            })
++            .collect::<Vec<_>>()
++    };
++    for before_field in [false, true] {
++        let mut core = body();
++        core.insert_equation_native(0, 0, 5, "x", 1000, 0).unwrap();
++        core.insert_equation_native(0, 0, 7, "y", 1000, 0).unwrap();
++        core.clear_active_field();
++        if before_field {
++            core = rewrite(&core, |xml| {
++                let start = xml.find("<hp:equation").unwrap();
++                let end =
++                    start + xml[start..].find("</hp:equation>").unwrap() + "</hp:equation>".len();
++                let control = xml[start..end].to_string();
++                let xml = format!("{}{}", &xml[..start], &xml[end..]);
++                xml.replacen(
++                    "<hp:ctrl><hp:fieldBegin",
++                    &format!("{control}<hp:ctrl><hp:fieldBegin"),
++                    1,
++                )
++            });
++        }
++        assert_eq!(
++            equations(&core.document().sections[0].paragraphs[0]),
++            vec![if before_field { 0 } else { 5 }, 7]
++        );
++        let source = core.export_hwpx_native().unwrap();
++        for after in [false, true] {
++            let mut doc = HwpDocument::from_bytes(&source).unwrap();
++            doc.clear_active_field();
++            let logical = if before_field { 0 } else { 5 } + usize::from(after);
++            doc.insert_text_logical(0, 0, logical as u32, "A").unwrap();
++            let expected = vec![if before_field { 0 } else { 5 } + usize::from(!after), 8];
++            assert_eq!(
++                equations(&doc.document().sections[0].paragraphs[0]),
++                expected,
++                "before_field={before_field}, after={after}"
++            );
++            let fields: Value = serde_json::from_str(&doc.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["value"], "FIELD");
++            assert_eq!(fields[0]["startCharIdx"], usize::from(before_field));
++            for bytes in [
++                doc.export_hwp_native().unwrap(),
++                doc.export_hwpx_native().unwrap(),
++            ] {
++                let loaded = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    equations(&loaded.document().sections[0].paragraphs[0]),
++                    expected
++                );
++                assert_eq!(
++                    serde_json::from_str::<Value>(&loaded.get_field_list_json()).unwrap(),
++                    fields
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn repeated_value_replacement_retains_equations_and_the_field_on_save() {
++    use rhwp::model::control::Control;
++    let equations = |paragraph: &rhwp::model::paragraph::Paragraph| {
++        paragraph
++            .controls
++            .iter()
++            .zip(paragraph.control_text_positions())
++            .filter_map(|(control, position)| {
++                matches!(control, Control::Equation(_)).then_some(position)
++            })
++            .collect::<Vec<_>>()
++    };
++    for prefix in ["", "A"] {
++        for inside in [false, true] {
++            let mut core = body();
++            core.insert_equation_native(0, 0, if inside { 2 } else { 5 }, "x", 1000, 0)
++                .unwrap();
++            core.insert_equation_native(0, 0, 7, "y", 1000, 0).unwrap();
++            core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
++            if !prefix.is_empty() {
++                core.insert_text_native(0, 0, 0, prefix).unwrap();
++            }
++            for value in ["VALUE", "X", "EXTENDED_VALUE", "", "가🦦나", "FIELD"] {
++                core.set_field_value_by_name("AUDIT", value).unwrap();
++                let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++                let start = prefix.chars().count();
++                let end = start + value.chars().count();
++                assert_eq!(fields[0]["startCharIdx"], start);
++                assert_eq!(fields[0]["endCharIdx"], end);
++                assert_eq!(fields[0]["value"], value);
++                let expected = vec![if inside { start } else { end }, end + 2];
++                assert_eq!(
++                    equations(&core.document().sections[0].paragraphs[0]),
++                    expected
++                );
++                assert_eq!(
++                    core.document().sections[0].paragraphs[0].text,
++                    format!("{prefix}{value}tail")
++                );
++                for bytes in [
++                    core.export_hwp_native().unwrap(),
++                    core.export_hwpx_native().unwrap(),
++                ] {
++                    let saved = DocumentCore::from_bytes(&bytes).unwrap();
++                    assert_eq!(
++                        serde_json::from_str::<Value>(&saved.get_field_list_json()).unwrap(),
++                        fields
++                    );
++                    assert_eq!(
++                        saved.document().sections[0].paragraphs[0].text,
++                        format!("{prefix}{value}tail")
++                    );
++                    assert_eq!(
++                        equations(&saved.document().sections[0].paragraphs[0]),
++                        expected
++                    );
++                }
++            }
++            core.clear_active_field();
++            core.insert_text_native(0, 0, 0, "Z").unwrap();
++            let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["value"], "FIELD");
++            assert_eq!(fields[0]["startCharIdx"], prefix.chars().count() + 1);
++            let expected = equations(&core.document().sections[0].paragraphs[0]);
++            for bytes in [
++                core.export_hwp_native().unwrap(),
++                core.export_hwpx_native().unwrap(),
++            ] {
++                let saved = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&saved.get_field_list_json()).unwrap(),
++                    fields
++                );
++                assert_eq!(
++                    equations(&saved.document().sections[0].paragraphs[0]),
++                    expected
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn replacing_values_keeps_number_placeholders_outside_the_field() {
++    for before_field in [false, true] {
++        let mut core = rewrite(&body(), |xml| {
++            let number = "<hp:ctrl><hp:autoNum num=\"1\" numType=\"PAGE\"/></hp:ctrl>";
++            if before_field {
++                xml.replacen(
++                    "<hp:ctrl><hp:fieldBegin",
++                    &format!("{number}<hp:ctrl><hp:fieldBegin"),
++                    1,
++                )
++            } else {
++                xml.replacen(FIELD_END, &format!("{FIELD_END}{number}"), 1)
++            }
++        });
++        for value in ["", "X", "VALUE", "가🦦나"] {
++            core.set_field_value_by_name("AUDIT", value).unwrap();
++            let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++            assert_eq!(fields[0]["value"], value);
++            let paragraph = &core.document().sections[0].paragraphs[0];
++            for bytes in [
++                core.export_hwp_native().unwrap(),
++                core.export_hwpx_native().unwrap(),
++            ] {
++                let saved = DocumentCore::from_bytes(&bytes).unwrap();
++                assert_eq!(
++                    serde_json::from_str::<Value>(&saved.get_field_list_json()).unwrap(),
++                    fields
++                );
++                let p = &saved.document().sections[0].paragraphs[0];
++                assert_eq!(p.text, paragraph.text);
++                assert_eq!(p.char_count, paragraph.char_count);
++                assert_eq!(p.char_offsets, paragraph.char_offsets);
++                assert_eq!(
++                    p.control_text_positions(),
++                    paragraph.control_text_positions()
++                );
++                assert_eq!(p.controls.len(), paragraph.controls.len());
++            }
++        }
++    }
++}
++
++#[test]
++fn deleting_a_number_placeholder_never_widens_a_new_value_character() {
++    use rhwp::model::control::Control;
++    for value in ["VALUE", "Q", " Q", "가🦦나"] {
++        let mut core = rewrite(&body(), |xml| {
++            let number = "<hp:ctrl><hp:autoNum num=\"1\" numType=\"PAGE\"/></hp:ctrl>";
++            xml.replacen(BEGIN_END, &format!("{BEGIN_END}{number}"), 1)
++        });
++        let source_fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++        assert_eq!(source_fields[0]["value"], " FIELD");
++        core.set_field_value_by_name("AUDIT", value).unwrap();
++        let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++        assert_eq!(fields[0]["value"], value);
++        let paragraph = &core.document().sections[0].paragraphs[0];
++        let number = paragraph
++            .controls
++            .iter()
++            .position(|control| matches!(control, Control::AutoNumber(_)))
++            .unwrap();
++        assert_eq!(paragraph.control_text_positions()[number], 0);
++        let end_units = if value.chars().count() == 1 { 8 } else { 0 };
++        assert_eq!(
++            paragraph.char_offsets[1] - paragraph.char_offsets[0],
++            value.chars().next().unwrap().len_utf16() as u32 + end_units
++        );
++        for bytes in [
++            core.export_hwp_native().unwrap(),
++            core.export_hwpx_native().unwrap(),
++        ] {
++            let saved = DocumentCore::from_bytes(&bytes).unwrap();
++            let saved_fields: Value = serde_json::from_str(&saved.get_field_list_json()).unwrap();
++            // The retained number control recreates its visible space on load,
++            // as before replacement. Its 8 units must be separate from VALUE.
++            assert_eq!(saved_fields[0]["value"], format!(" {value}"));
++            assert_eq!(saved_fields[0]["startCharIdx"], 0);
++            assert_eq!(saved_fields[0]["endCharIdx"], value.chars().count() + 1);
++            let p = &saved.document().sections[0].paragraphs[0];
++            assert_eq!(p.control_text_positions()[number], 0);
++            assert_eq!(p.controls.len(), paragraph.controls.len());
++            assert_eq!(p.char_count, paragraph.char_count);
++            assert_eq!(&p.char_offsets[1..], paragraph.char_offsets.as_slice());
++        }
++    }
++}
++
++#[test]
++fn genuine_space_before_number_control_is_not_consumed_as_its_placeholder() {
++    let mut core = rewrite(&fixture(BeginPosition::BeforeBookmark), |xml| {
++        xml.replacen("<hp:ctrl><hp:fieldBegin", "<hp:t> </hp:t><hp:ctrl><hp:autoNum num=\"1\" numType=\"PAGE\"/></hp:ctrl><hp:ctrl><hp:fieldBegin", 1)
++    });
++    let fields: Value = serde_json::from_str(&core.get_field_list_json()).unwrap();
++    assert_eq!(fields[0]["startCharIdx"], 2);
++    core.insert_text_native(0, 0, 2, "0123456789AB").unwrap();
++    let paragraph = &core.document().sections[0].paragraphs[0];
++    assert_eq!(paragraph.text.chars().filter(|ch| *ch == ' ').count(), 2);
++    for bytes in [
++        core.export_hwp_native().unwrap(),
++        core.export_hwpx_native().unwrap(),
++    ] {
++        let loaded = DocumentCore::from_bytes(&bytes).unwrap();
++        assert_eq!(
++            loaded.document().sections[0].paragraphs[0].text,
++            paragraph.text
++        );
++        assert_eq!(
++            loaded.document().sections[0].paragraphs[0].controls.len(),
++            paragraph.controls.len()
++        );
++    }
++}

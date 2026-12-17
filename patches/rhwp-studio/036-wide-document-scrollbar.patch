@@ -1,0 +1,28 @@
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index ce78ca3..52f0bfc 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -62,6 +62,23 @@
+ .kodocs-shell ::-webkit-scrollbar { width: 8px; height: 8px; }
+ .kodocs-shell ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--grayLv2); background-clip: padding-box; }
+ .kodocs-shell ::-webkit-scrollbar-track { background: transparent; }
++/* [wedocs] 문서 스크롤 막대는 한컴 한글처럼 굵게(16px), 위·아래 화살표 단추와 함께 늘 보인다.
++   얇은 막대(위 8px, 손잡이 4px)로는 긴 문서를 오가기가 힘들다는 피드백(2026-11-23).
++   Chromium은 scrollbar-width/scrollbar-color가 auto가 아니면 ::-webkit-scrollbar를 무시하므로 둘 다 되돌린다. */
++.kodocs-shell #scroll-container { scrollbar-width: auto; scrollbar-color: auto; }
++.kodocs-shell #scroll-container::-webkit-scrollbar { width: 16px; height: 16px; background: #f0f0f0; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-track { background: #f0f0f0; box-shadow: inset 1px 0 0 #d4d4d4; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-thumb { min-height: 40px; min-width: 40px; border: 3px solid transparent; border-radius: 8px; background: #a6a6a6; background-clip: padding-box; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-thumb:hover { background-color: #888; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-thumb:active { background-color: #6b6b6b; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-corner { background: #f0f0f0; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button { display: block; width: 16px; height: 16px; background-color: #f0f0f0; background-repeat: no-repeat; background-position: center; background-size: 8px 8px; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:hover { background-color: #dcdcdc; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:active { background-color: #c2c2c2; }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:vertical:decrement { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M4 1.5 7.5 6H.5z' fill='%23606060'/%3E%3C/svg%3E"); }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:vertical:increment { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M4 6.5 .5 2h7z' fill='%23606060'/%3E%3C/svg%3E"); }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:horizontal:decrement { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M1.5 4 6 .5v7z' fill='%23606060'/%3E%3C/svg%3E"); }
++.kodocs-shell #scroll-container::-webkit-scrollbar-button:single-button:horizontal:increment { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath d='M6.5 4 2 7.5v-7z' fill='%23606060'/%3E%3C/svg%3E"); }
+ .kodocs-shell ::selection { background: var(--selection-fill); }
+ /* 캐럿은 한컴 한글·Word처럼 검정 (rhwp 기본값). 조합 중인 글자는 한글처럼 반전 상자:
+    흰 상자를 difference로 겹쳐 Canvas에 그려진 글자 그대로 흰 글자·검은 바탕이 된다 (깜박이지 않음) */

@@ -1,0 +1,56 @@
+diff --git a/rhwp-studio/src/engine/input-handler-picture.ts b/rhwp-studio/src/engine/input-handler-picture.ts
+index c2c094f..dba113f 100644
+--- a/rhwp-studio/src/engine/input-handler-picture.ts
++++ b/rhwp-studio/src/engine/input-handler-picture.ts
+@@ -745,8 +745,9 @@ function calcResizedBboxRotated(
+   if (dir.includes('n')) valH = h0 - localDy;
+ 
+   // 최종 출력용 크기는 절대값 사용 (최소 크기는 아주 작게만 제한)
+-  const MIN = 1; 
+-  if (isRotatedImageCornerResize(state, angleDeg)) {
++  const MIN = 1;
++  // Shift+모서리 끌기는 한글처럼 가로·세로 비율을 지킨다 (회전한 그림은 원래 늘 지킨다)
++  if (isRotatedImageCornerResize(state, angleDeg) || (e.shiftKey && isCornerResizeDir(dir))) {
+     const signX = dir.includes('e') ? 1 : -1;
+     const signY = dir.includes('s') ? 1 : -1;
+     const diagonal = Math.hypot(w0, h0) || 1;
+@@ -1015,27 +1016,33 @@ export function calcResizedBbox(this: any, e: MouseEvent, zoom: number): { x: nu
+   let { x, y, w, h } = s.bbox;
+   const dir = s.dir;
+ 
++  // 마우스 이동을 반영한 크기 (반대편으로 넘어가면 음수)
++  let valW = dir.includes('e') ? s.bbox.w + dx : dir.includes('w') ? s.bbox.w - dx : s.bbox.w;
++  let valH = dir.includes('s') ? s.bbox.h + dy : dir.includes('n') ? s.bbox.h - dy : s.bbox.h;
++  // Shift+모서리 끌기는 한글처럼 가로·세로 비율을 지킨다 (더 많이 끈 쪽을 따른다)
++  if (e.shiftKey && isCornerResizeDir(dir) && s.bbox.w > 0 && s.bbox.h > 0) {
++    const scale = Math.max(Math.abs(valW) / s.bbox.w, Math.abs(valH) / s.bbox.h);
++    valW = (valW < 0 ? -1 : 1) * s.bbox.w * scale;
++    valH = (valH < 0 ? -1 : 1) * s.bbox.h * scale;
++  }
++
+   // 가로 크기 및 위치 계산 (Flip 허용)
+   if (dir.includes('e')) {
+-    const valW = s.bbox.w + dx;
+     w = Math.max(Math.abs(valW), MIN);
+     if (valW < 0) x = s.bbox.x + valW; // 반대편으로 넘어가면 시작점 이동
+   } else if (dir.includes('w')) {
+-    const valW = s.bbox.w - dx;
+     w = Math.max(Math.abs(valW), MIN);
+-    if (valW >= 0) x = s.bbox.x + dx;
++    if (valW >= 0) x = s.bbox.x + s.bbox.w - valW;
+     else x = s.bbox.x + s.bbox.w; // 반대편으로 넘어가면 오른쪽 끝이 시작점
+   }
+ 
+   // 세로 크기 및 위치 계산 (Flip 허용)
+   if (dir.includes('s')) {
+-    const valH = s.bbox.h + dy;
+     h = Math.max(Math.abs(valH), MIN);
+     if (valH < 0) y = s.bbox.y + valH;
+   } else if (dir.includes('n')) {
+-    const valH = s.bbox.h - dy;
+     h = Math.max(Math.abs(valH), MIN);
+-    if (valH >= 0) y = s.bbox.y + dy;
++    if (valH >= 0) y = s.bbox.y + s.bbox.h - valH;
+     else y = s.bbox.y + s.bbox.h;
+   }
+ 

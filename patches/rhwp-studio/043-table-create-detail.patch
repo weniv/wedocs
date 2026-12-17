@@ -1,0 +1,28 @@
+diff --git a/rhwp-studio/src/command/commands/table.ts b/rhwp-studio/src/command/commands/table.ts
+index 1de6898..082b983 100644
+--- a/rhwp-studio/src/command/commands/table.ts
++++ b/rhwp-studio/src/command/commands/table.ts
+@@ -411,6 +411,10 @@ export const tableCommands: CommandDef[] = [
+       const rows = Number(params?.rows), cols = Number(params?.cols);
+       if (Number.isInteger(rows) && rows >= 1 && rows <= 100 && Number.isInteger(cols) && cols >= 1 && cols <= 100) {
+         dialog.onApply(rows, cols);
++      } else if (params?.detail) {
++        // 바깥 틀의 메뉴 '표 만들기…'·도구 상자의 '표 만들기…'는 한글처럼 상세 창을 바로 연다.
++        // 앵커 없이 크기 고르기 칸을 띄우면 iframe 한가운데에 떠서 어디서 나왔는지 알 수 없다.
++        dialog.showInputDialog();
+       } else dialog.show(params?.anchorEl as HTMLElement | undefined);
+     },
+   },
+diff --git a/rhwp-studio/src/ui/table-create-dialog.ts b/rhwp-studio/src/ui/table-create-dialog.ts
+index 34ba18a..6614025 100644
+--- a/rhwp-studio/src/ui/table-create-dialog.ts
++++ b/rhwp-studio/src/ui/table-create-dialog.ts
+@@ -252,7 +252,7 @@ export class TableCreateDialog {
+    *  │  ☐ 글자처럼 취급            │           │
+    *  └─────────────────────────────┴───────────┘
+    */
+-  private showInputDialog(): void {
++  showInputDialog(): void {
+     const overlay = document.createElement('div');
+     overlay.className = 'modal-overlay';
+ 

@@ -1,0 +1,233 @@
+diff --git a/src/document_core/commands/object_ops/shape.rs b/src/document_core/commands/object_ops/shape.rs
+index 9d327c4b..fe2ef8c4 100644
+--- a/src/document_core/commands/object_ops/shape.rs
++++ b/src/document_core/commands/object_ops/shape.rs
+@@ -9,6 +9,23 @@ use crate::model::event::DocumentEvent;
+ use crate::model::paragraph::Paragraph;
+ use crate::model::shape::{Caption, CaptionDirection, CaptionVertAlign, ShapeObject};
+ 
++/// [wenote] 겹침 차례(z_order)를 갖는 개체의 공통 속성: 도형(Shape)과 그림(Picture)
++fn z_order_common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
++    match ctrl {
++        Control::Shape(shape) => Some(shape.common()),
++        Control::Picture(pic) => Some(&pic.common),
++        _ => None,
++    }
++}
++
++fn z_order_common_mut(ctrl: &mut Control) -> Option<&mut crate::model::shape::CommonObjAttr> {
++    match ctrl {
++        Control::Shape(shape) => Some(shape.common_mut()),
++        Control::Picture(pic) => Some(&mut pic.common),
++        _ => None,
++    }
++}
++
+ impl DocumentCore {
+     fn shape_caption_ref(shape: &ShapeObject) -> Option<&Caption> {
+         match shape {
+@@ -1563,12 +1580,13 @@ impl DocumentCore {
+             HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
+         })?;
+ 
+-        // 구역 내 모든 Shape의 (z_order, para_idx, ctrl_idx) 수집
++        // 구역 내 모든 Shape·그림의 (z_order, para_idx, ctrl_idx) 수집
+         let mut shape_infos: Vec<(i32, usize, usize)> = Vec::new();
+         for (pi, para) in section.paragraphs.iter().enumerate() {
+             for (ci, ctrl) in para.controls.iter().enumerate() {
+-                if let Control::Shape(shape) = ctrl {
+-                    shape_infos.push((shape.z_order(), pi, ci));
++                // [wenote] 그림(Control::Picture)도 도형과 한 줄로 겹침 차례를 매긴다 (도형만 세면 그림은 앞·뒤로 못 옮긴다)
++                if let Some(common) = z_order_common(ctrl) {
++                    shape_infos.push((common.z_order, pi, ci));
+                 }
+             }
+         }
+@@ -1580,53 +1598,46 @@ impl DocumentCore {
+             .iter()
+             .position(|&(_, pi, ci)| pi == para_idx && ci == control_idx)
+             .ok_or_else(|| HwpError::RenderError("대상 Shape를 찾을 수 없습니다".to_string()))?;
+-        let current_z = shape_infos[target_pos].0;
+         let last_pos = shape_infos.len() - 1;
++        let current_z = shape_infos[target_pos].0;
++
++        // [wenote] 값이 같은 개체들(넣은 그림은 모두 같은 값이다)은 겹침 차례가 문서 차례라서, 한 칸 옮길 때
++        // 같은 값 묶음을 통째로 넘어서면 한글처럼 한 칸씩 가지 않는다. 같은 값이 있으면 먼저 줄 선 차례대로
++        // 서로 다른 값(가장 작은 값부터 1씩)으로 다시 매긴 뒤 옮긴다. 차례는 그대로이고 값만 바뀐다.
++        let has_tie = shape_infos.windows(2).any(|w| w[0].0 == w[1].0);
++        let base = shape_infos[0].0;
++        // (para_idx, ctrl_idx, 원래 값, 새 값) — 줄 선 차례 그대로
++        let mut work: Vec<(usize, usize, i32, i32)> = shape_infos
++            .iter()
++            .enumerate()
++            .map(|(k, &(z, pi, ci))| (pi, ci, z, if has_tie { base + k as i32 } else { z }))
++            .collect();
+ 
+-        // (대상 새 z_order, 이웃 변경 정보 Option<(para_idx, ctrl_idx, 새 z_order)>)
+-        let changes: Option<(i32, Option<(usize, usize, i32)>)> = match operation {
++        match operation {
+             "front" => {
+-                if target_pos == last_pos {
+-                    None // 이미 맨 앞
+-                } else {
+-                    let max_z = shape_infos[last_pos].0;
+-                    Some((max_z + 1, None))
++                if target_pos != last_pos {
++                    let max_z = work[last_pos].3;
++                    work[target_pos].3 = max_z + 1;
+                 }
+             }
+             "back" => {
+-                if target_pos == 0 {
+-                    None // 이미 맨 뒤
+-                } else {
+-                    let min_z = shape_infos[0].0;
+-                    Some((min_z - 1, None))
++                if target_pos != 0 {
++                    let min_z = work[0].3;
++                    work[target_pos].3 = min_z - 1;
+                 }
+             }
+             "forward" => {
+-                if target_pos >= last_pos {
+-                    None // 이미 맨 앞
+-                } else {
+-                    let neighbor = shape_infos[target_pos + 1];
+-                    if current_z == neighbor.0 {
+-                        // 같은 z_order — 대상만 +1하여 이웃 위로 이동
+-                        Some((current_z + 1, None))
+-                    } else {
+-                        // 다른 z_order — 이웃과 z_order 교환
+-                        Some((neighbor.0, Some((neighbor.1, neighbor.2, current_z))))
+-                    }
++                if target_pos < last_pos {
++                    let (a, b) = (work[target_pos].3, work[target_pos + 1].3);
++                    work[target_pos].3 = b;
++                    work[target_pos + 1].3 = a;
+                 }
+             }
+             "backward" => {
+-                if target_pos == 0 {
+-                    None // 이미 맨 뒤
+-                } else {
+-                    let neighbor = shape_infos[target_pos - 1];
+-                    if current_z == neighbor.0 {
+-                        // 같은 z_order — 대상만 -1하여 이웃 아래로 이동
+-                        Some((current_z - 1, None))
+-                    } else {
+-                        // 다른 z_order — 이웃과 z_order 교환
+-                        Some((neighbor.0, Some((neighbor.1, neighbor.2, current_z))))
+-                    }
++                if target_pos > 0 {
++                    let (a, b) = (work[target_pos].3, work[target_pos - 1].3);
++                    work[target_pos].3 = b;
++                    work[target_pos - 1].3 = a;
+                 }
+             }
+             _ => {
+@@ -1635,41 +1646,57 @@ impl DocumentCore {
+                     operation
+                 )))
+             }
+-        };
++        }
+ 
+-        let (new_z, neighbor_change) = match changes {
+-            Some(c) => c,
+-            None => {
+-                return Ok(crate::document_core::helpers::json_ok_with(&format!(
+-                    "\"zOrder\":{}",
+-                    current_z
+-                )))
++        // 옮긴 것이 있는가 (같은 값 정리만 한 것은 옮긴 것이 아니다)
++        let moved = work
++            .iter()
++            .enumerate()
++            .any(|(k, w)| w.3 != if has_tie { base + k as i32 } else { w.2 });
++
++        // 맨 뒤로가 0 밑으로 내려가면 한글 파일에서 음수 값이 되므로 모두 같은 만큼 올린다 (차례는 그대로)
++        let low = work.iter().map(|w| w.3).min().unwrap_or(0);
++        if low < 0 {
++            for w in work.iter_mut() {
++                w.3 -= low;
+             }
+-        };
++        }
+ 
+-        // [#5769 후속] 자기기술 변경 레코드 — SetZOrderCommand 가 이대로 소비해 undo/redo
+-        // 의 절대 대입 쌍으로 쓴다. 교환인 경우 이웃의 이전 값은 new_z 와 같다(둘의 z 를
+-        // 맞바꾼 것). 기존 소비자는 zOrder 키만 읽으므로 추가 필드는 안전하다.
+-        let mut moves_json = format!(
+-            "{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
+-            para_idx, control_idx, current_z, new_z
+-        );
+-        if let Some((n_pi, n_ci, n_z)) = neighbor_change {
+-            moves_json.push_str(&format!(
+-                ",{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
+-                n_pi, n_ci, new_z, n_z
+-            ));
++        // 바뀐 것만 (정렬 차례 아님 — 대상이 맨 앞). 옮길 것이 없으면(이미 맨 앞·맨 뒤) 같은 값 정리도 하지 않는다
++        let mut changed: Vec<(usize, usize, i32, i32)> = work.iter().cloned().filter(|w| w.2 != w.3).collect();
++        if !moved || changed.is_empty() {
++            return Ok(crate::document_core::helpers::json_ok_with(&format!(
++                "\"zOrder\":{}",
++                current_z
++            )));
+         }
++        // 대상이 첫 줄에 오게 (응답 규약: moves[0]이 대상)
++        changed.sort_by_key(|w| !(w.0 == para_idx && w.1 == control_idx));
++        let new_z = work
++            .iter()
++            .find(|w| w.0 == para_idx && w.1 == control_idx)
++            .map(|w| w.3)
++            .unwrap_or(current_z);
+ 
+-        // z_order 변경: 대상 + 이웃
++        // [#5769 후속] 자기기술 변경 레코드 — SetZOrderCommand 가 이대로 소비해 undo/redo
++        // 의 절대 대입 쌍으로 쓴다. 기존 소비자는 zOrder 키만 읽으므로 추가 필드는 안전하다.
++        let moves_json = changed
++            .iter()
++            .map(|&(pi, ci, before, after)| {
++                format!(
++                    "{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
++                    pi, ci, before, after
++                )
++            })
++            .collect::<Vec<_>>()
++            .join(",");
++
++        // z_order 변경
+         {
+             let section = &mut self.document.sections[section_idx];
+-            if let Control::Shape(shape) = &mut section.paragraphs[para_idx].controls[control_idx] {
+-                shape.common_mut().z_order = new_z;
+-            }
+-            if let Some((n_pi, n_ci, n_z)) = neighbor_change {
+-                if let Control::Shape(shape) = &mut section.paragraphs[n_pi].controls[n_ci] {
+-                    shape.common_mut().z_order = n_z;
++            for &(pi, ci, _, after) in &changed {
++                if let Some(common) = z_order_common_mut(&mut section.paragraphs[pi].controls[ci]) {
++                    common.z_order = after;
+                 }
+             }
+         }
+@@ -1718,7 +1745,7 @@ impl DocumentCore {
+                     HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", pi))
+                 })?;
+                 match para.controls.get(ci) {
+-                    Some(Control::Shape(_)) => {}
++                    Some(ctrl) if z_order_common(ctrl).is_some() => {}
+                     _ => {
+                         return Err(HwpError::RenderError(format!(
+                             "지목 (ppi={}, ci={}) 은 Shape 가 아니다 — 기록 이후 문서가 바뀌었다",
+@@ -1737,8 +1764,8 @@ impl DocumentCore {
+                 let pi = pair["ppi"].as_u64().expect("1차에서 검증됨") as usize;
+                 let ci = pair["ci"].as_u64().expect("1차에서 검증됨") as usize;
+                 let z = pair["z"].as_i64().expect("1차에서 검증됨") as i32;
+-                if let Some(Control::Shape(shape)) = section.paragraphs[pi].controls.get_mut(ci) {
+-                    shape.common_mut().z_order = z;
++                if let Some(common) = section.paragraphs[pi].controls.get_mut(ci).and_then(z_order_common_mut) {
++                    common.z_order = z;
+                     applied += 1;
+                 }
+             }

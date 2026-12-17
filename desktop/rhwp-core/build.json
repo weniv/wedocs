@@ -1,0 +1,34 @@
+{
+  "repository": "https://github.com/edwardkim/rhwp.git",
+  "commit": "1a76570e833917d15817415a53c09ad61ab3203f",
+  "version": "0.8.7",
+  "coreVersion": "0.8.7-wenote.8",
+  "rustToolchain": "1.93.1",
+  "wasmPackVersion": "0.15.0",
+  "wasmBindgenVersion": "0.2.127",
+  "optimization": "cargo-release-no-wasm-opt",
+  "pathRemapping": true,
+  "cargoLockHash": "f24e98940a42000cea09500bea090cc571773e761c3d068769227e82a0e2f024",
+  "patches": {
+    "001-preserve-highlight-field-ranges.patch": "86eee5b92bea538ab987c9d35a97890631bd5c791b089eb52879b5704b773007",
+    "002-preserve-field-metadata.patch": "e7aa5884bc7b7d69804ed45dfc2f88e2398f06747ef890855bb0ab6f3004cca4",
+    "003-render-hwpx-markpen-ranges.patch": "83906b7c5f2e4e45f07d5ecd028bafbbd9aa42233a2d538f31863b253d6ceb67",
+    "004-matched-field-end-markpen.patch": "f83741411da4031b212bd01a122406a0696ed65347705f88889f3367df5a2c5b",
+    "005-preserve-matched-field-end-order.patch": "db2369138e3453278c211ffeeeb3ce7a26b4ce81d65e5de91fea4282c392d401",
+    "006-reuse-nested-row-heights.patch": "691c5f3debede3d92d4a34f7a7c6b6ddeea74cda077fb52ee4e35569b7d62f70",
+    "007-inactive-clickhere-boundaries.patch": "91a87f30bc75e89d79b7d2fdf45257873d73e1df8c7480bbe007df105b14ecc7",
+    "008-leading-field-markpen-affinity.patch": "ec740e3ca6c2267577d011a6790f42eb47cde6550c9bc8112762d783cc93b394",
+    "009-insert-row-column-inherit-current.patch": "b7d97d45d2e018555f4864b62781153f4ac0a0fae27bf237fdb9cdb9b4e3c1f7",
+    "010-picture-z-order.patch": "8a23f94f3b4fa1c111a89a16620faedf39bae932766ad7085fb59a571a800f21",
+    "011-floating-picture-z-render.patch": "02bef8d12913e46f760dbb4d8c0bef49bec83c850fabd8176d866e75a5dc19ec"
+  },
+  "hashes": {
+    "rhwp.js": "70cde06a369fa7fd4fc8bc8f3d6acaee158596ba1a116a2c72159002b0b5654e",
+    "rhwp.d.ts": "4742243ad37a992ba3deec56a3e3e7b57f05073e49806027147acc054b5fce85",
+    "rhwp_bg.wasm": "b27f3e3b45a80a747a16832f8a8248cc4b8e01413aaaa960fa2beae4bc6a39d4",
+    "rhwp_bg.wasm.d.ts": "8c9f8bbb336094aa5017fdc03b1059cbe60e8af67086fec1287000a0e322f151",
+    "LICENSE": "1c3a7d5643b163a3ead4965e1bea33b832caee5bfca265efe42afcd7bc696b5b",
+    "README.md": "4f8f7b94fc50715492de2ff31797c41c169a825ec7c6f58297fa12e53aa6b5b7",
+    "package.json": "e26eb676a04abd0ce9b5999165e3574e024b88ab3f0e439ebcc88a61a24483c1"
+  }
+}

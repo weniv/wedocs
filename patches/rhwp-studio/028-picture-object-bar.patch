@@ -1,0 +1,640 @@
+diff --git a/rhwp-studio/src/command/commands/insert.ts b/rhwp-studio/src/command/commands/insert.ts
+index 6a7e7de..0753ce7 100644
+--- a/rhwp-studio/src/command/commands/insert.ts
++++ b/rhwp-studio/src/command/commands/insert.ts
+@@ -144,11 +144,18 @@ export const insertCommands: CommandDef[] = [
+             img.onerror = () => reject(new Error('브라우저가 이 이미지 파일을 읽지 못했습니다.'));
+             img.src = objectUrl;
+           });
+-          ih.enterImagePlacementMode(data, ext, img.naturalWidth, img.naturalHeight, file.name);
+-          showToast({
+-            message: t('command.insert.execute.message'),
+-            durationMs: 3500,
+-          });
++          // [wedocs] 커서 자리에 글자처럼 넣고 골라 둔다. 그림 메뉴의 글 앞·글 뒤로 띄워 옮긴다.
++          // 머리말·꼬리말·각주 안에서는 예전처럼 놓을 자리를 눌러 넣는다.
++          const placed = ih.insertImageAtCursor(data, ext, img.naturalWidth, img.naturalHeight, file.name);
++          if (placed.fallback) {
++            ih.enterImagePlacementMode(data, ext, img.naturalWidth, img.naturalHeight, file.name);
++            showToast({
++              message: t('command.insert.execute.message'),
++              durationMs: 3500,
++            });
++          } else if (!placed.ok) {
++            throw new Error(placed.error || '그림을 넣지 못했습니다.');
++          }
+         } catch (err) {
+           const msg = err instanceof Error ? err.message : String(err);
+           console.warn('[insert:image] 이미지 준비 실패:', err);
+diff --git a/rhwp-studio/src/engine/input-handler-object-bar.ts b/rhwp-studio/src/engine/input-handler-object-bar.ts
+new file mode 100644
+index 0000000..5922aed
+--- /dev/null
++++ b/rhwp-studio/src/engine/input-handler-object-bar.ts
+@@ -0,0 +1,138 @@
++/** [wedocs] 그림 메뉴(ui/picture-object-bar.ts)가 쓰는 개체 조작 — 배치·자리·폭을 한 번의 되돌리기로 바꾼다 */
++/* eslint-disable @typescript-eslint/no-explicit-any */
++
++import { findPictureBbox, getObjectProperties, setObjectProperties } from './input-handler-picture';
++
++/** 1 page px(96dpi) = 75 HWPUNIT */
++const PX_TO_HWP = 75;
++const MM_TO_PX = 96 / 25.4;
++/** 1mm보다 작게는 줄이지 않는다 */
++const MIN_WIDTH_HWP = Math.round(MM_TO_PX * PX_TO_HWP);
++
++export type ObjectLayout = 'inline' | 'front' | 'behind' | 'other';
++
++export interface SelectedObjectState {
++  type: 'image' | 'shape' | 'group' | 'ole';
++  layout: ObjectLayout;
++  /** 쪽 왼쪽·위 끝에서 잰 개체 왼쪽 위 (mm) */
++  xMm: number;
++  yMm: number;
++  widthMm: number;
++  heightMm: number;
++  sizeProtect: boolean;
++  /** 쪽 위 자리 (page px): 메뉴를 놓을 곳 */
++  box: { pageIndex: number; x: number; y: number; w: number; h: number };
++}
++
++const BAR_TYPES = new Set(['image', 'shape', 'group', 'ole']);
++
++const layoutOf = (props: any): ObjectLayout => {
++  if (props.treatAsChar) return 'inline';
++  if (props.textWrap === 'InFrontOfText') return 'front';
++  if (props.textWrap === 'BehindText') return 'behind';
++  return 'other';
++};
++
++/** 메뉴를 띄울 개체 하나 (여러 개를 골랐거나 선·수식이면 null) */
++export function getSelectedObjectState(this: any): SelectedObjectState | null {
++  if (!this.cursor.isInPictureObjectSelection() || this.cursor.isMultiPictureSelection()) return null;
++  const ref = this.cursor.getSelectedPictureRef();
++  if (!ref || !BAR_TYPES.has(ref.type) || ref.noteRef || ref.missing) return null;
++  try {
++    const props = getObjectProperties.call(this, ref);
++    const box = findPictureBbox.call(this, ref);
++    if (!props || !box) return null;
++    return {
++      type: ref.type,
++      layout: layoutOf(props),
++      xMm: box.x / MM_TO_PX,
++      yMm: box.y / MM_TO_PX,
++      widthMm: props.width / PX_TO_HWP / MM_TO_PX,
++      heightMm: props.height / PX_TO_HWP / MM_TO_PX,
++      sizeProtect: !!props.sizeProtect,
++      box,
++    };
++  } catch {
++    return null;
++  }
++}
++
++/** 고른 개체를 바꾼 뒤 다시 고른 상태로 둔다 (snapshot은 커서를 옮긴다) */
++function changeSelectedObject(this: any, operationType: string, change: (ref: any) => boolean): void {
++  const ref = this.cursor.getSelectedPictureRef();
++  if (!ref) return;
++  const keep = { ...ref };
++  this.executeOperation({
++    kind: 'snapshot',
++    operationType,
++    operation: () => (change(keep) ? this.cursor.getPosition() : null),
++  });
++  this.cursor.enterPictureObjectSelectionDirect(
++    keep.sec, keep.ppi, keep.ci, keep.type, keep.cellIdx, keep.cellParaIdx,
++    keep.headerFooter, keep.outerTableControlIdx, keep.cellPath, keep.noteRef, keep.missing, keep.pageIndex,
++  );
++  this.caret.hide();
++  this.renderPictureObjectSelection();
++  this.eventBus.emit('picture-object-selection-changed', true);
++  this.eventBus.emit('command-state-changed');
++}
++
++/** 앞 자리(before)에 다시 맞춘다: 배치·크기를 바꿔도 쪽 위에서 그림이 튀지 않게 */
++function keepPlace(this: any, ref: any, before: { pageIndex: number; x: number; y: number }): void {
++  const after = findPictureBbox.call(this, ref);
++  if (!after || after.pageIndex !== before.pageIndex) return;
++  const dh = Math.round((before.x - after.x) * PX_TO_HWP);
++  const dv = Math.round((before.y - after.y) * PX_TO_HWP);
++  if (!dh && !dv) return;
++  const props = getObjectProperties.call(this, ref);
++  setObjectProperties.call(this, ref, { horzOffset: props.horzOffset + dh, vertOffset: props.vertOffset + dv });
++}
++
++/** 글자처럼 취급 / 글 앞으로 / 글 뒤로. 띄울 때는 지금 보이는 자리에 그대로 둔다 */
++export function setSelectedObjectLayout(this: any, layout: 'inline' | 'front' | 'behind'): void {
++  changeSelectedObject.call(this, 'objectProps', (ref: any) => {
++    const props = getObjectProperties.call(this, ref);
++    if (layoutOf(props) === layout) return false;
++    if (layout === 'inline') {
++      setObjectProperties.call(this, ref, { treatAsChar: true });
++      return true;
++    }
++    const before = findPictureBbox.call(this, ref);
++    setObjectProperties.call(this, ref, {
++      treatAsChar: false,
++      textWrap: layout === 'front' ? 'InFrontOfText' : 'BehindText',
++    });
++    if (before) keepPlace.call(this, ref, before);
++    return true;
++  });
++}
++
++/** 쪽 왼쪽·위 끝에서 잰 자리(mm)로 옮긴다. 글자처럼 놓인 개체는 옮기지 않는다 */
++export function moveSelectedObjectTo(this: any, xMm: number | null, yMm: number | null): void {
++  changeSelectedObject.call(this, 'moveObject', (ref: any) => {
++    const props = getObjectProperties.call(this, ref);
++    const box = findPictureBbox.call(this, ref);
++    if (props.treatAsChar || !box) return false;
++    const dh = xMm === null ? 0 : Math.round((xMm * MM_TO_PX - box.x) * PX_TO_HWP);
++    const dv = yMm === null ? 0 : Math.round((yMm * MM_TO_PX - box.y) * PX_TO_HWP);
++    if (!dh && !dv) return false;
++    setObjectProperties.call(this, ref, { horzOffset: props.horzOffset + dh, vertOffset: props.vertOffset + dv });
++    try { this.wasm.updateConnectorsInSection(ref.sec); } catch { /* 연결선 없음 */ }
++    return true;
++  });
++}
++
++/** 폭(mm)을 바꾸고 높이는 비율대로. 왼쪽 위 자리는 그대로 둔다 */
++export function setSelectedObjectWidth(this: any, widthMm: number): void {
++  changeSelectedObject.call(this, 'resizeObject', (ref: any) => {
++    const props = getObjectProperties.call(this, ref);
++    if (props.sizeProtect || !(props.width > 0) || !(props.height > 0)) return false;
++    const width = Math.max(MIN_WIDTH_HWP, Math.round(widthMm * MM_TO_PX * PX_TO_HWP));
++    if (width === props.width) return false;
++    const height = Math.max(1, Math.round(props.height * width / props.width));
++    const before = findPictureBbox.call(this, ref);
++    setObjectProperties.call(this, ref, { width, height });
++    if (before && !props.treatAsChar) keepPlace.call(this, ref, before);
++    return true;
++  });
++}
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index e754694..b6bbea7 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -43,6 +43,8 @@ import * as _table from './input-handler-table';
+ import * as _keyboard from './input-handler-keyboard';
+ import * as _text from './input-handler-text';
+ import * as _picture from './input-handler-picture';
++import * as _objectBar from './input-handler-object-bar';
++import type { SelectedObjectState } from './input-handler-object-bar';
+ import { computeHangingIndentPx } from './hanging-indent';
+ import { isPageLocalTextEditCommand, type PageLocalTextEditOptions } from './input-edit-invalidation';
+ import type { NavigationKeyInput } from './navigation-keymap';
+@@ -859,6 +861,21 @@ export class InputHandler {
+       return { ok: false, error: '그림을 넣을 문단을 찾지 못했습니다.' };
+     }
+ 
++    return this.insertInlineImageAt(hit, pagePoint.pageIdx, pagePoint.pageX, data, ext, naturalWidth, naturalHeight, fileName, false);
++  }
++
++  /** 그림 하나를 hit 자리에 글자처럼 넣는다 (드롭·[wedocs] 그림 넣기 공통) */
++  private insertInlineImageAt(
++    hit: DocumentPosition,
++    pageIdx: number,
++    pageX: number,
++    data: Uint8Array,
++    ext: string,
++    naturalWidth: number,
++    naturalHeight: number,
++    fileName: string,
++    select: boolean,
++  ): { ok: boolean; error?: string } {
+     const sec = hit.sectionIndex;
+     const isTextBoxHit = hit.isTextBox === true;
+     const hasPath = (hit.cellPath?.length ?? 0) > 0 && hit.parentParaIndex !== undefined;
+@@ -869,14 +886,15 @@ export class InputHandler {
+       : hit.paragraphIndex;
+     const cellPath = (inCell || inTextBox) ? hit.cellPath ?? [] : [];
+     const cellPathJson = cellPath.length > 0 ? JSON.stringify(cellPath) : '';
+-    const pageInfo = this.getPageInfoForDrop(pagePoint.pageIdx);
+-    const { width, height } = fitDroppedImageSizeRaw(naturalWidth, naturalHeight, pageInfo, pagePoint.pageX);
++    const pageInfo = this.getPageInfoForDrop(pageIdx);
++    const { width, height } = fitDroppedImageSizeRaw(naturalWidth, naturalHeight, pageInfo, pageX);
+     const desc =
+       `그림입니다.\r\n원본 그림의 이름: ${fileName}\r\n원본 그림의 크기: 가로 ${naturalWidth}pixel, 세로 ${naturalHeight}pixel`;
+ 
+     try {
+       // 삽입 + 인라인 전환을 하나의 스냅샷으로 기록 (Undo 지원, pasteImage 경로와 동일 패턴)
+       let insertError: string | null = null;
++      let inserted: { sec: number; ppi: number; ci: number } | null = null;
+       this.executeOperation({ kind: 'snapshot', operationType: 'insertPicture', operation: (wasm: WasmBridge) => {
+         const result = wasm.insertPicture(
+           sec,
+@@ -893,6 +911,7 @@ export class InputHandler {
+           undefined,
+           undefined,
+         );
++        if (result.ok && !inTextBox && cellPath.length === 0) inserted = { sec, ppi: result.paraIdx ?? paraIdx, ci: result.controlIdx };
+         if (!result.ok) {
+           insertError = (result as any).error || '삽입 위치 또는 이미지 정보를 확인할 수 없습니다.';
+           return hit;
+@@ -933,6 +952,8 @@ export class InputHandler {
+       }
+       this.active = true;
+       this.focusTextarea();
++      // [wedocs] 넣은 그림을 바로 골라 그림 메뉴(글 앞·글 뒤·자리·폭)를 보인다
++      if (select && inserted) this.selectInsertedPicture(inserted);
+       return { ok: true };
+     } catch (err) {
+       console.warn('[InputHandler] 드롭 그림 삽입 실패:', err);
+@@ -940,6 +961,36 @@ export class InputHandler {
+     }
+   }
+ 
++  /** [wedocs] 그림 넣기: 커서 자리에 글자처럼 넣고 고른다. 머리말·꼬리말·각주 안이면 fallback(배치 모드)을 알린다 */
++  insertImageAtCursor(
++    data: Uint8Array,
++    ext: string,
++    naturalWidth: number,
++    naturalHeight: number,
++    fileName: string,
++  ): { ok: boolean; error?: string; fallback?: boolean } {
++    if (naturalWidth <= 0 || naturalHeight <= 0) {
++      return { ok: false, error: '이미지 크기를 확인할 수 없습니다.' };
++    }
++    if (this.cursor.isInHeaderFooter() || this.cursor.isInFootnote()) return { ok: false, fallback: true };
++    this.exitPictureObjectSelectionIfNeeded();
++    if (this.cursor.isInTableObjectSelection()) return { ok: false, fallback: true };
++    const hit = this.cursor.getPosition();
++    const rect = this.cursor.getRect();
++    return this.insertInlineImageAt(hit, rect?.pageIndex ?? 0, rect?.x ?? 0, data, ext, naturalWidth, naturalHeight, fileName, true);
++  }
++
++  /** [wedocs] 본문에 막 넣은 그림을 고른다 */
++  private selectInsertedPicture(ref: { sec: number; ppi: number; ci: number }): void {
++    this.cursor.clearSelection();
++    this.cursor.enterPictureObjectSelectionDirect(ref.sec, ref.ppi, ref.ci, 'image');
++    this.caret.hide();
++    this.selectionRenderer.clear();
++    this.renderPictureObjectSelection();
++    this.eventBus.emit('picture-object-selection-changed', true);
++    this.eventBus.emit('command-state-changed');
++  }
++
+   /** 그림 배치 모드 취소 */
+   private cancelImagePlacement(): void {
+     _table.cancelImagePlacement.call(this);
+@@ -4797,6 +4848,17 @@ export class InputHandler {
+   /** 그림 객체 선택 모드인가? */
+   isInPictureObjectSelection(): boolean { return this.cursor.isInPictureObjectSelection(); }
+ 
++  /** [wedocs] 그림 메뉴: 고른 개체 하나의 배치·자리·크기 */
++  getSelectedObjectState(): SelectedObjectState | null { return _objectBar.getSelectedObjectState.call(this); }
++  /** [wedocs] 그림 메뉴: 글자처럼 취급 / 글 앞으로 / 글 뒤로 */
++  setSelectedObjectLayout(layout: 'inline' | 'front' | 'behind'): void { _objectBar.setSelectedObjectLayout.call(this, layout); }
++  /** [wedocs] 그림 메뉴: 쪽 왼쪽·위 끝에서 잰 자리(mm)로 옮기기 */
++  moveSelectedObjectTo(xMm: number | null, yMm: number | null): void { _objectBar.moveSelectedObjectTo.call(this, xMm, yMm); }
++  /** [wedocs] 그림 메뉴: 폭(mm), 높이는 비율대로 */
++  setSelectedObjectWidth(widthMm: number): void { _objectBar.setSelectedObjectWidth.call(this, widthMm); }
++  /** [wedocs] 그림 메뉴의 입력란을 떠나 문서로 돌아온다 */
++  returnFocusToDocument(): void { this.focusTextarea(); }
++
+   /** 선택된 그림/글상자 참조 반환 ([Task #825] headerFooter 동반 시 머리말/꼬리말 picture marker) */
+   getSelectedPictureRef(): { sec: number; ppi: number; ci: number; type: 'image' | 'shape' | 'equation' | 'group' | 'line' | 'ole'; cellIdx?: number; cellParaIdx?: number; outerTableControlIdx?: number; cellPath?: Array<{ controlIndex: number; cellIndex: number; cellParaIndex: number }>; noteRef?: any; headerFooter?: { kind: 'header' | 'footer'; outerParaIdx: number; outerControlIdx: number } } | null { return this.cursor.getSelectedPictureRef(); }
+ 
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index b160ef6..a3b03cb 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -82,6 +82,7 @@ import { showAutosaveRecoveryDialog } from '@/recovery/recovery-ui';
+ import { CellSelectionRenderer } from '@/engine/cell-selection-renderer';
+ import { cellSelectionPhaseLabel, type CellSelectionPhase } from '@/engine/cell-selection-phase';
+ import { TableObjectRenderer } from '@/engine/table-object-renderer';
++import { PictureObjectBar, PictureSelectionRendererWithBar } from '@/ui/picture-object-bar';
+ import { TableResizeRenderer } from '@/engine/table-resize-renderer';
+ import { Ruler } from '@/view/ruler';
+ import { detectPlatformKind } from '@/engine/navigation-keymap';
+@@ -720,8 +721,16 @@ async function initialize(): Promise<void> {
+     inputHandler.setTableResizeRenderer(
+       new TableResizeRenderer(container, canvasView.getVirtualScroll()),
+     );
++    // [wedocs] 그림을 고르면 위에 그림 메뉴(글자처럼·글 앞·글 뒤·가로·세로·폭)를 띄운다
++    const pictureBar = new PictureObjectBar(
++      container,
++      canvasView.getVirtualScroll(),
++      () => inputHandler,
++      () => canvasView?.getViewportManager().getZoom() ?? 1,
++      dispatcher,
++    );
+     inputHandler.setPictureObjectRenderer(
+-      new TableObjectRenderer(container, canvasView.getVirtualScroll(), true),
++      new PictureSelectionRendererWithBar(container, canvasView.getVirtualScroll(), pictureBar),
+     );
+ 
+     new MenuBar(document.getElementById('menu-bar')!, eventBus, dispatcher, registry, {
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index e05f460..562cf80 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -161,3 +161,60 @@
+   .kodocs-shell :is(.context-menu, .modal-overlay, #rhwp-toast-container) { display: none !important; }
+   .kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { outline: 0; box-shadow: none; }
+ }
++
++/* [wedocs] 그림 메뉴 (ui/picture-object-bar.ts): wenote 그림 메뉴와 같은 모양 */
++.wedocs-object-bar {
++  position: absolute;
++  z-index: 9;
++  display: flex;
++  align-items: center;
++  gap: 2px;
++  padding: 4px;
++  border: 1px solid var(--grayLv2, #d9dbe0);
++  border-radius: 8px;
++  background: #fff;
++  box-shadow: 0 1px 2px #0000000f, 0 8px 24px #0000001a;
++  color: var(--grayLv4, #47494d);
++  font: 600 13px/1.5 var(--font-family-ui, 'Pretendard', sans-serif);
++  letter-spacing: normal;
++  white-space: nowrap;
++  user-select: none;
++  pointer-events: auto;
++}
++.wedocs-object-bar[hidden], .wedocs-object-bar [hidden] { display: none !important; }
++.wedocs-object-bar-btn {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  min-width: 32px;
++  height: 30px;
++  padding: 0 8px;
++  border: 0;
++  border-radius: 6px;
++  background: none;
++  color: inherit;
++  font: inherit;
++  cursor: pointer;
++}
++.wedocs-object-bar-btn:hover { background: var(--grayLv1, #f3f5fa); }
++.wedocs-object-bar-btn:focus-visible { outline: 2px solid var(--primary, #2e6ff2); outline-offset: -2px; }
++.wedocs-object-bar-btn.is-active { color: var(--primary, #2e6ff2); background: #2e6ff21a; }
++.wedocs-object-bar-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--grayLv2, #d9dbe0); }
++.wedocs-object-bar-group { display: inline-flex; align-items: center; gap: 6px; padding: 0 2px; }
++.wedocs-object-bar-field { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; color: var(--grayLv3A11y, #6c7074); cursor: text; }
++.wedocs-object-bar-input {
++  width: 46px;
++  height: 26px;
++  padding: 0 6px;
++  border: 1px solid var(--grayLv2, #d9dbe0);
++  border-radius: 6px;
++  background: #fff;
++  color: var(--ui-text, #121314);
++  font: 400 13px var(--font-family-ui, 'Pretendard', sans-serif);
++  text-align: right;
++  user-select: text;
++}
++.wedocs-object-bar-input:focus { outline: none; border-color: var(--primary, #2e6ff2); box-shadow: 0 0 0 2px #2e6ff21f; }
++.wedocs-object-bar-input:disabled { background: var(--grayLv1, #f3f5fa); color: var(--grayLv3, #8d9299); }
++.wedocs-object-bar-unit, .wedocs-object-bar-hint { color: var(--grayLv3A11y, #6c7074); font-weight: 400; }
++.wedocs-object-bar-hint { padding: 0 6px; font-size: 12px; }
+diff --git a/rhwp-studio/src/ui/picture-object-bar.ts b/rhwp-studio/src/ui/picture-object-bar.ts
+new file mode 100644
+index 0000000..6052280
+--- /dev/null
++++ b/rhwp-studio/src/ui/picture-object-bar.ts
+@@ -0,0 +1,242 @@
++/**
++ * [wedocs] 그림 메뉴: 그림·도형을 누르면 위에 뜬다 (wenote 그림 메뉴와 같은 모양).
++ * 도장·서명처럼 글 위에 겹쳐 놓을 그림은 "글 앞"·"글 뒤"로 띄우고, 끌어서 옮기거나
++ * 가로·세로(쪽 왼쪽·위 끝에서 mm)를 적어 정확한 자리에 둔다. 폭을 적으면 높이는 비율대로 바뀐다.
++ * 배치·자리·폭은 바꿀 때마다 되돌리기 한 번이다 (engine/input-handler-object-bar.ts).
++ */
++import type { InputHandler } from '@/engine/input-handler';
++import type { CommandDispatcher } from '@/command/dispatcher';
++import type { VirtualScroll } from '@/view/virtual-scroll';
++import type { SelectedObjectState } from '@/engine/input-handler-object-bar';
++import { TableObjectRenderer } from '@/engine/table-object-renderer';
++
++/** 회전 손잡이(위로 20px + 10px) 위에 띄운다 */
++const GAP_ABOVE = 36;
++const GAP_BELOW = 12;
++
++const round1 = (value: number): string => (Math.round(value * 10) / 10).toFixed(1);
++
++export class PictureObjectBar {
++  private el: HTMLDivElement;
++  private buttons: Record<'inline' | 'front' | 'behind', HTMLButtonElement>;
++  private place: HTMLDivElement;
++  private hint: HTMLSpanElement;
++  private xInput: HTMLInputElement;
++  private yInput: HTMLInputElement;
++  private wInput: HTMLInputElement;
++  private frame = 0;
++  private state: SelectedObjectState | null = null;
++
++  constructor(
++    private container: HTMLElement,
++    private virtualScroll: VirtualScroll,
++    private getInputHandler: () => InputHandler | null,
++    private getZoom: () => number,
++    private dispatcher: CommandDispatcher,
++  ) {
++    this.el = document.createElement('div');
++    this.el.className = 'wedocs-object-bar';
++    this.el.setAttribute('role', 'toolbar');
++    this.el.setAttribute('aria-label', '그림');
++    this.el.hidden = true;
++    // 문서 화면(container)의 mousedown·dblclick이 그림 고르기를 풀지 않게 여기서 멈춘다
++    for (const type of ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress', 'input', 'paste', 'copy', 'cut']) {
++      this.el.addEventListener(type, (event) => event.stopPropagation());
++    }
++
++    const button = (text: string, title: string, run: () => void, extra = ''): HTMLButtonElement => {
++      const el = document.createElement('button');
++      el.type = 'button';
++      el.className = `wedocs-object-bar-btn ${extra}`.trim();
++      el.textContent = text;
++      el.title = title;
++      el.setAttribute('aria-label', title);
++      // 단추를 눌러도 문서 입력란의 초점을 뺏지 않는다
++      el.addEventListener('mousedown', (event) => event.preventDefault());
++      el.addEventListener('click', () => run());
++      return el;
++    };
++    const layout = (value: 'inline' | 'front' | 'behind') => () => this.getInputHandler()?.setSelectedObjectLayout(value);
++    this.buttons = {
++      inline: button('글자처럼', '글자처럼 취급: 글 사이에 놓인 보통 그림으로', layout('inline')),
++      front: button('글 앞', '글 앞으로: 글 위에 겹쳐 놓기 (도장·서명). 끌어서 옮겨요', layout('front')),
++      behind: button('글 뒤', '글 뒤로: 글 아래에 깔기 (글이 그림 위에 보여요). 끌어서 옮겨요', layout('behind')),
++    };
++
++    const field = (label: string, title: string, commit: (value: number) => void): HTMLInputElement => {
++      const input = document.createElement('input');
++      input.type = 'text';
++      input.inputMode = 'decimal';
++      input.className = 'wedocs-object-bar-input';
++      input.title = title;
++      input.setAttribute('aria-label', `${label} (mm)`);
++      const apply = () => {
++        const value = Number.parseFloat(input.value.replace(',', '.'));
++        if (Number.isFinite(value) && input.dataset.shown !== input.value) {
++          // Enter 뒤 초점이 빠질 때 change가 한 번 더 와도 다시 적용하지 않는다
++          input.dataset.shown = input.value;
++          commit(value);
++        } else this.fill(true);
++      };
++      input.addEventListener('keydown', (event) => {
++        if (event.isComposing) return;
++        if (event.key === 'Enter') { event.preventDefault(); apply(); this.getInputHandler()?.returnFocusToDocument(); }
++        else if (event.key === 'Escape') { event.preventDefault(); this.fill(true); this.getInputHandler()?.returnFocusToDocument(); }
++      });
++      input.addEventListener('change', apply);
++      input.addEventListener('focus', () => input.select());
++      return input;
++    };
++    const labeled = (label: string, input: HTMLInputElement): HTMLLabelElement => {
++      const el = document.createElement('label');
++      el.className = 'wedocs-object-bar-field';
++      const name = document.createElement('span');
++      name.textContent = label;
++      el.append(name, input);
++      return el;
++    };
++    this.xInput = field('가로', '가로 자리: 쪽 왼쪽 끝에서 그림 왼쪽까지 (mm)', (x) => this.getInputHandler()?.moveSelectedObjectTo(x, null));
++    this.yInput = field('세로', '세로 자리: 쪽 위 끝에서 그림 위까지 (mm)', (y) => this.getInputHandler()?.moveSelectedObjectTo(null, y));
++    this.wInput = field('폭', '그림 폭 (mm). 높이는 비율대로 바뀌어요', (w) => {
++      if (w > 0) this.getInputHandler()?.setSelectedObjectWidth(w);
++      else this.fill(true);
++    });
++
++    this.place = document.createElement('div');
++    this.place.className = 'wedocs-object-bar-group';
++    this.place.append(labeled('가로', this.xInput), labeled('세로', this.yInput));
++    this.hint = document.createElement('span');
++    this.hint.className = 'wedocs-object-bar-hint';
++    this.hint.textContent = '글 앞·글 뒤로 띄우면 옮길 수 있어요';
++    const size = document.createElement('div');
++    size.className = 'wedocs-object-bar-group';
++    const unit = document.createElement('span');
++    unit.className = 'wedocs-object-bar-unit';
++    unit.textContent = 'mm';
++    size.append(labeled('폭', this.wInput), unit);
++
++    const sep = () => {
++      const el = document.createElement('span');
++      el.className = 'wedocs-object-bar-sep';
++      return el;
++    };
++    this.el.append(
++      this.buttons.inline, this.buttons.front, this.buttons.behind, sep(),
++      this.place, this.hint, sep(), size, sep(),
++      button('속성', '개체 속성: 배치·크기·위치·여백·설명 (그림을 두 번 누르거나 P)', () => this.dispatcher.dispatch('insert:picture-props'), 'is-text'),
++      button('지우기', '그림 지우기 (Delete)', () => this.dispatcher.dispatch('insert:picture-delete'), 'is-text'),
++    );
++  }
++
++  /** 다음 그리기에 맞춰 다시 놓는다 (끄는 동안 여러 번 불려도 한 번만) */
++  schedule(): void {
++    if (this.frame) return;
++    this.frame = requestAnimationFrame(() => {
++      this.frame = 0;
++      this.update();
++    });
++  }
++
++  private ensureAttached(): void {
++    if (this.el.parentElement) return;
++    this.container.querySelector('#scroll-content')?.appendChild(this.el);
++  }
++
++  private update(): void {
++    const ih = this.getInputHandler();
++    const state = ih?.getSelectedObjectState() ?? null;
++    this.state = state;
++    if (!state) {
++      this.el.hidden = true;
++      return;
++    }
++    this.ensureAttached();
++    for (const [key, el] of Object.entries(this.buttons)) {
++      const active = state.layout === key;
++      el.classList.toggle('is-active', active);
++      el.setAttribute('aria-pressed', String(active));
++    }
++    const floating = state.layout !== 'inline';
++    this.place.hidden = !floating;
++    this.hint.hidden = floating;
++    this.wInput.disabled = state.sizeProtect;
++    this.wInput.title = state.sizeProtect ? '크기 고정된 개체예요 (개체 속성에서 풀어요)' : '그림 폭 (mm). 높이는 비율대로 바뀌어요';
++    this.fill();
++    this.el.hidden = false;
++    this.position(state);
++  }
++
++  /** 입력 중인 칸은 건드리지 않는다 (force면 모두 지금 값으로) */
++  private fill(force = false): void {
++    const state = this.state;
++    if (!state) return;
++    const set = (input: HTMLInputElement, value: number) => {
++      const shown = round1(value);
++      if (!force && document.activeElement === input && input.value !== input.dataset.shown) return;
++      input.value = shown;
++      input.dataset.shown = shown;
++    };
++    set(this.xInput, state.xMm);
++    set(this.yInput, state.yMm);
++    set(this.wInput, state.widthMm);
++  }
++
++  private position(state: SelectedObjectState): void {
++    const scrollContent = this.container.querySelector('#scroll-content') as HTMLElement | null;
++    if (!scrollContent) return;
++    const zoom = this.getZoom();
++    const pageTop = this.virtualScroll.getPageOffset(state.box.pageIndex);
++    const pageLeft = this.virtualScroll.getPageLeftResolved(state.box.pageIndex, scrollContent.clientWidth);
++    const left = pageLeft + state.box.x * zoom;
++    const top = pageTop + state.box.y * zoom;
++    const width = state.box.w * zoom;
++    const height = state.box.h * zoom;
++    const barWidth = this.el.offsetWidth;
++    const barHeight = this.el.offsetHeight;
++    const maxLeft = Math.max(8, scrollContent.clientWidth - barWidth - 8);
++    const x = Math.min(Math.max(8, left + width / 2 - barWidth / 2), maxLeft);
++    // 화면 위쪽에 가려지면 그림 아래에 띄운다
++    const visibleTop = this.container.scrollTop;
++    const above = top - GAP_ABOVE - barHeight;
++    const y = above >= visibleTop + 4 ? above : top + height + GAP_BELOW;
++    this.el.style.left = `${Math.round(x)}px`;
++    this.el.style.top = `${Math.round(y)}px`;
++  }
++
++  dispose(): void {
++    if (this.frame) cancelAnimationFrame(this.frame);
++    this.el.remove();
++  }
++}
++
++/** 그림 고르기 테두리를 그리거나 지울 때마다 그림 메뉴도 따라 놓는다 */
++export class PictureSelectionRendererWithBar extends TableObjectRenderer {
++  constructor(container: HTMLElement, virtualScroll: VirtualScroll, private bar: PictureObjectBar) {
++    super(container, virtualScroll, true);
++  }
++
++  override renderMultiPage(...args: Parameters<TableObjectRenderer['renderMultiPage']>): void {
++    super.renderMultiPage(...args);
++    this.bar.schedule();
++  }
++
++  override render(...args: Parameters<TableObjectRenderer['render']>): void {
++    super.render(...args);
++    this.bar.schedule();
++  }
++
++  override renderLine(...args: Parameters<TableObjectRenderer['renderLine']>): void {
++    super.renderLine(...args);
++    this.bar.schedule();
++  }
++
++  override clear(): void {
++    super.clear();
++    this.bar?.schedule();
++  }
++
++  override dispose(): void {
++    super.dispose();
++    this.bar.dispose();
++  }
++}

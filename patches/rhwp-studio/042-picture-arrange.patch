@@ -1,0 +1,178 @@
+diff --git a/rhwp-studio/src/command/commands/insert.ts b/rhwp-studio/src/command/commands/insert.ts
+index ce83472..f9af3df 100644
+--- a/rhwp-studio/src/command/commands/insert.ts
++++ b/rhwp-studio/src/command/commands/insert.ts
+@@ -505,7 +505,7 @@ export const insertCommands: CommandDef[] = [
+       const ih = services.getInputHandler();
+       if (!ih) return;
+       const ref = ih.getSelectedPictureRef();
+-      if (!ref || ref.type !== 'shape') return;
++      if (!ref || !canChangeZOrder(ref)) return;
+       changeZOrder(ih, ref, 'front');
+     },
+   },
+@@ -517,7 +517,7 @@ export const insertCommands: CommandDef[] = [
+       const ih = services.getInputHandler();
+       if (!ih) return;
+       const ref = ih.getSelectedPictureRef();
+-      if (!ref || ref.type !== 'shape') return;
++      if (!ref || !canChangeZOrder(ref)) return;
+       changeZOrder(ih, ref, 'forward');
+     },
+   },
+@@ -529,7 +529,7 @@ export const insertCommands: CommandDef[] = [
+       const ih = services.getInputHandler();
+       if (!ih) return;
+       const ref = ih.getSelectedPictureRef();
+-      if (!ref || ref.type !== 'shape') return;
++      if (!ref || !canChangeZOrder(ref)) return;
+       changeZOrder(ih, ref, 'backward');
+     },
+   },
+@@ -541,7 +541,7 @@ export const insertCommands: CommandDef[] = [
+       const ih = services.getInputHandler();
+       if (!ih) return;
+       const ref = ih.getSelectedPictureRef();
+-      if (!ref || ref.type !== 'shape') return;
++      if (!ref || !canChangeZOrder(ref)) return;
+       changeZOrder(ih, ref, 'back');
+     },
+   },
+@@ -708,6 +708,19 @@ function recordObjectMutation(
+  */
+ const DEFER_REFRESH_TO_EXIT = { refresh: 'none' } as const;
+ 
++/**
++ * [wedocs] 겹침 차례를 바꿀 수 있는 개체인가. 코어(패치 010)는 본문 문단에 놓인 그림·도형·선·묶음을 한 줄로 세운다.
++ * 표 칸·머리말·꼬리말·각주 안의 개체와 수식은 코어가 차례를 다루지 않아 건드리지 않는다.
++ * 글자처럼 놓인 그림은 글 사이에 끼어 있어 차례가 화면에 드러나지 않는다 (글 앞·글 뒤로 띄우면 겹침이 보인다).
++ */
++function canChangeZOrder(ref: PictureRef): boolean {
++  if (ref.type === 'shape') return true;
++  if (ref.type === 'equation') return false;
++  const r = ref as PictureRef & { noteRef?: unknown };
++  if (r.noteRef || r.headerFooter || (r.cellPath && r.cellPath.length > 0)) return false;
++  return true;
++}
++
+ /**
+  * [Task #2370 클러스터 A → #5769 후속] z순서 변경 — 스냅샷 대신 역연산 커맨드로 기록한다.
+  *
+@@ -732,6 +745,10 @@ function changeZOrder(
+   // 맞춘다 — 종전 snapshot 경로의 조기 break 와 다른 유일한 동작 델타로, 개체
+   // 선택 UX(캐럿이 개체 인접에 머무른다, #3351)와 같은 자리라 의도적으로 둔다.
+   ih.exitPictureObjectSelectionAndAfterEdit();
++  // [wedocs] 차례를 바꾼 그림을 계속 골라 둔다: 그림 막대·오른쪽 클릭으로 "앞으로"를 여러 번 누를 수 있게 (패치 042)
++  if (!ref.cellPath || ref.cellPath.length === 0) {
++    ih.selectPictureObject(ref.sec, ref.ppi, ref.ci, ref.type as 'image' | 'shape' | 'equation' | 'group' | 'line' | 'ole');
++  }
+ }
+ 
+ /**
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+index faec837..8ddc749 100755
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -2426,10 +2426,22 @@ async function pasteImageFile(this: any, file: File, hasSelection: boolean): Pro
+         cellPathJson, data, wHwp, hHwp, natW, natH, ext, '',
+       );
+       if (result.ok) {
++        // [wedocs] 붙여넣은 그림도 끌어다 놓은 그림처럼 커서 자리에 글자처럼 놓는다. 코어의 기본(글자처럼 아님,
++        // 쪽 왼쪽 위 기준 0,0)대로 두면 붙인 그림이 쪽 귀퉁이에 떠서 이미 있던 그림·글 위에 겹쳐 보인다 (패치 042)
++        try {
++          if (inCell) {
++            wasm.setCellPicturePropertiesByPath(p.sectionIndex, paraForCall, p.cellPath!, result.controlIdx, { treatAsChar: true });
++          } else {
++            wasm.setPictureProperties(p.sectionIndex, result.paraIdx, result.controlIdx, { treatAsChar: true });
++          }
++        } catch (err) {
++          console.warn('[InputHandler] 붙여넣은 그림을 글자처럼 놓지 못함:', err);
++        }
++        if (inCell) return p;
+         return {
+           sectionIndex: p.sectionIndex,
+-          paragraphIndex: result.paraIdx + 1,
+-          charOffset: 0,
++          paragraphIndex: result.paraIdx,
++          charOffset: typeof result.logicalOffset === 'number' ? result.logicalOffset : p.charOffset + 1,
+         } as DocumentPosition;
+       }
+       return p;
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index 6119a9f..58d7c95 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -218,6 +218,7 @@
+   font: inherit;
+   cursor: pointer;
+ }
++.wedocs-object-bar-btn.is-order { min-width: 0; padding: 0 6px; font-weight: 500; font-size: 12px; }
+ .wedocs-object-bar-btn:hover { background: var(--grayLv1, #f3f5fa); }
+ .wedocs-object-bar-btn:focus-visible { outline: 2px solid var(--primary, #2e6ff2); outline-offset: -2px; }
+ .wedocs-object-bar-btn.is-active { color: var(--primary, #2e6ff2); background: #2e6ff21a; }
+diff --git a/rhwp-studio/src/ui/context-menu.ts b/rhwp-studio/src/ui/context-menu.ts
+index a1dc6c3..460dadc 100644
+--- a/rhwp-studio/src/ui/context-menu.ts
++++ b/rhwp-studio/src/ui/context-menu.ts
+@@ -38,6 +38,8 @@ export class ContextMenu {
+         'format:object-properties', 'insert:picture-props', 'insert:picture-delete',
+         // [wedocs] 그림의 본문과의 배치 (패치 033)
+         'insert:layout-inline', 'insert:layout-front', 'insert:layout-behind',
++        // [wedocs] 그림·도형의 겹침 차례 (패치 042)
++        'insert:arrange-front', 'insert:arrange-forward', 'insert:arrange-backward', 'insert:arrange-back',
+         'table:insert-row-col', 'table:delete-row-col', 'table:insert-row-above', 'table:insert-row-below', 'table:insert-col-left',
+         'table:insert-col-right', 'table:delete-row', 'table:delete-col', 'table:delete', 'table:cell-merge',
+         'table:cell-split', 'table:cell-props']);
+diff --git a/rhwp-studio/src/ui/picture-object-bar.ts b/rhwp-studio/src/ui/picture-object-bar.ts
+index 6052280..9f39716 100644
+--- a/rhwp-studio/src/ui/picture-object-bar.ts
++++ b/rhwp-studio/src/ui/picture-object-bar.ts
+@@ -20,6 +20,7 @@ export class PictureObjectBar {
+   private el: HTMLDivElement;
+   private buttons: Record<'inline' | 'front' | 'behind', HTMLButtonElement>;
+   private place: HTMLDivElement;
++  private order: HTMLDivElement;
+   private hint: HTMLSpanElement;
+   private xInput: HTMLInputElement;
+   private yInput: HTMLInputElement;
+@@ -105,9 +106,22 @@ export class PictureObjectBar {
+     this.place = document.createElement('div');
+     this.place.className = 'wedocs-object-bar-group';
+     this.place.append(labeled('가로', this.xInput), labeled('세로', this.yInput));
++    // 겹친 그림·도형의 차례 (한글의 개체 → 순서). 띄운 그림에만 보인다 (패치 042)
++    this.order = document.createElement('div');
++    this.order.className = 'wedocs-object-bar-group';
++    this.order.setAttribute('role', 'group');
++    this.order.setAttribute('aria-label', '겹침 순서');
++    const arrange = (text: string, title: string, command: string) =>
++      button(text, title, () => this.dispatcher.dispatch(command), 'is-order');
++    this.order.append(
++      arrange('맨 앞', '맨 앞으로: 겹친 그림 가운데 가장 위로', 'insert:arrange-front'),
++      arrange('앞', '앞으로: 한 칸 위로', 'insert:arrange-forward'),
++      arrange('뒤', '뒤로: 한 칸 아래로', 'insert:arrange-backward'),
++      arrange('맨 뒤', '맨 뒤로: 겹친 그림 가운데 가장 아래로', 'insert:arrange-back'),
++    );
+     this.hint = document.createElement('span');
+     this.hint.className = 'wedocs-object-bar-hint';
+-    this.hint.textContent = '글 앞·글 뒤로 띄우면 옮길 수 있어요';
++    this.hint.textContent = '끌어 옮기려면 글 앞·글 뒤로 바꾸세요';
+     const size = document.createElement('div');
+     size.className = 'wedocs-object-bar-group';
+     const unit = document.createElement('span');
+@@ -122,7 +136,7 @@ export class PictureObjectBar {
+     };
+     this.el.append(
+       this.buttons.inline, this.buttons.front, this.buttons.behind, sep(),
+-      this.place, this.hint, sep(), size, sep(),
++      this.place, this.order, this.hint, sep(), size, sep(),
+       button('속성', '개체 속성: 배치·크기·위치·여백·설명 (그림을 두 번 누르거나 P)', () => this.dispatcher.dispatch('insert:picture-props'), 'is-text'),
+       button('지우기', '그림 지우기 (Delete)', () => this.dispatcher.dispatch('insert:picture-delete'), 'is-text'),
+     );
+@@ -158,6 +172,7 @@ export class PictureObjectBar {
+     }
+     const floating = state.layout !== 'inline';
+     this.place.hidden = !floating;
++    this.order.hidden = !floating;
+     this.hint.hidden = floating;
+     this.wInput.disabled = state.sizeProtect;
+     this.wInput.title = state.sizeProtect ? '크기 고정된 개체예요 (개체 속성에서 풀어요)' : '그림 폭 (mm). 높이는 비율대로 바뀌어요';

@@ -1,0 +1,14 @@
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 2c7bbb3..9551c97 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2027,6 +2027,9 @@ installEmbedRuntime({
+           vm?.setScrollTop(Number(params.top) || 0);
+           vm?.setScrollLeft(Number(params.left) || 0);
+           return true;
++        case 'lineBreak':
++          inputHandler?.handleDocumentNavigationKey(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
++          return { ok: true };
+         case 'focus': inputHandler?.focus(); return true;
+         default: throw new Error('알 수 없는 호스트 부탁');
+       }

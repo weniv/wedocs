@@ -1,0 +1,28 @@
+diff --git a/rhwp-studio/src/view/viewport-manager.ts b/rhwp-studio/src/view/viewport-manager.ts
+index b293ed8..295b2cf 100644
+--- a/rhwp-studio/src/view/viewport-manager.ts
++++ b/rhwp-studio/src/view/viewport-manager.ts
+@@ -17,6 +17,11 @@ const ZOOM_SETTLE_EPSILON = 0.001;
+ const ZOOM_SMOOTHING_TIME_MS = 16;
+ const WHEEL_ZOOM_SENSITIVITY = 0.00625;
+ const MAX_WHEEL_DELTA_PX = 120;
++// [wedocs] 마우스 휠 한 칸(Windows 100px 안팎)은 한컴 한글처럼 배율 10%씩 바꾼다.
++// 위 감도로는 한 칸에 약 절반·두 배가 되어 '한 번에 휙' 바뀌었다(2026-11-23 피드백).
++// 이보다 작은 delta(터치패드 핀치·부드러운 스크롤)는 위 감도로 연속 확대한다.
++const WHEEL_NOTCH_MIN_PX = 50;
++const WHEEL_NOTCH_ZOOM_FACTOR = 1.1;
+ 
+ export class ViewportManager {
+   private scrollY = 0;
+@@ -180,7 +185,10 @@ export class ViewportManager {
+       })
+       : CENTER_ZOOM_ANCHOR;
+ 
+-    const target = this.clampZoom(this.zoomTarget * Math.exp(-boundedDelta * WHEEL_ZOOM_SENSITIVITY));
++    const factor = Math.abs(boundedDelta) >= WHEEL_NOTCH_MIN_PX
++      ? (boundedDelta < 0 ? WHEEL_NOTCH_ZOOM_FACTOR : 1 / WHEEL_NOTCH_ZOOM_FACTOR)
++      : Math.exp(-boundedDelta * WHEEL_ZOOM_SENSITIVITY);
++    const target = this.clampZoom(this.zoomTarget * factor);
+     // min/max 바깥의 무효 입력으로 정착 timer를 연장하거나 새 raster를 만들지 않는다.
+     if (target === this.zoomTarget) return;
+     this.zoomInputSettle.input();

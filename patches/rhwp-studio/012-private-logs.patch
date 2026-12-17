@@ -1,0 +1,18 @@
+diff --git a/rhwp-studio/src/core/kodocs-offline.ts b/rhwp-studio/src/core/kodocs-offline.ts
+index b3f8503..17b99f9 100644
+--- a/rhwp-studio/src/core/kodocs-offline.ts
++++ b/rhwp-studio/src/core/kodocs-offline.ts
+@@ -16,3 +16,13 @@ window.fetch = (input, init) => {
+   return nativeFetch(input, init);
+ };
+ window.open = () => null;
++
++// 검증 보고서·오류 안의 문서 글은 개발자 콘솔에도 남기지 않는다.
++console.log = console.info = console.debug = () => {};
++for (const level of ['warn', 'error'] as const) {
++  const output = console[level].bind(console);
++  console[level] = (...args: unknown[]) => {
++    const error = args.find(value => value instanceof Error) as Error | undefined;
++    output('[rhwp]', level, error?.name || 'notice');
++  };
++}

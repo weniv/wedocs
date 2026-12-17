@@ -1,0 +1,255 @@
+diff --git a/rhwp-studio/src/command/contextual-shortcut.ts b/rhwp-studio/src/command/contextual-shortcut.ts
+index c2d3323..2145492 100644
+--- a/rhwp-studio/src/command/contextual-shortcut.ts
++++ b/rhwp-studio/src/command/contextual-shortcut.ts
+@@ -10,9 +10,24 @@ export type ContextualShortcutResolution =
+   | null;
+ 
+ export type CellBlockLetterShortcutResolution =
+-  | { kind: 'dispatch'; commandId: 'table:cell-split' | 'table:cell-merge' }
++  | { kind: 'dispatch'; commandId: CellBlockLetterCommand }
+   | null;
+ 
++type CellBlockLetterCommand = 'table:cell-split' | 'table:cell-merge'
++  | 'table:border-each' | 'table:border-one' | 'table:cell-props'
++  | 'table:cell-height-equal' | 'table:cell-width-equal';
++
++/** [wenote] 한컴 셀 블록 글자 단축키: 영문 키, 두벌식 자모, 물리 키 코드. */
++const CELL_BLOCK_LETTERS: [string, string, string, CellBlockLetterCommand][] = [
++  ['s', 'ㄴ', 'keys', 'table:cell-split'],
++  ['m', 'ㅡ', 'keym', 'table:cell-merge'],
++  ['l', 'ㅣ', 'keyl', 'table:border-each'],
++  ['c', 'ㅊ', 'keyc', 'table:border-one'],
++  ['p', 'ㅔ', 'keyp', 'table:cell-props'],
++  ['h', 'ㅗ', 'keyh', 'table:cell-height-equal'],
++  ['w', 'ㅈ', 'keyw', 'table:cell-width-equal'],
++];
++
+ type CellBlockLetterImeGuardState = 'idle' | 'armed' | 'composition';
+ type CellBlockLetterImeFollowupEvent = 'compositionstart' | 'input' | 'compositionend';
+ 
+@@ -27,8 +42,7 @@ export class CellBlockLetterImeGuard {
+   arm(
+     event: Pick<KeyboardEvent, 'key' | 'isComposing' | 'keyCode'>,
+   ): boolean {
+-    const imeOwned = event.key === 'ㄴ'
+-      || event.key === 'ㅡ'
++    const imeOwned = CELL_BLOCK_LETTERS.some(([, jamo]) => event.key === jamo)
+       || event.key === 'Process'
+       || event.isComposing
+       || event.keyCode === 229;
+@@ -88,23 +102,23 @@ export function resolveCellBlockCtrlShiftS(
+ }
+ 
+ /**
+- * F5 셀 블록의 수정자 없는 물리 S/M을 입력 언어와 무관하게 셀 명령으로 해석한다.
++ * F5 셀 블록의 수정자 없는 물리 S/M(그리고 [wenote] L/C/P/H/W)을 입력 언어와 무관하게 셀 명령으로 해석한다.
+  * Shift는 대문자 S/M 입력에 쓰일 수 있어 허용하고, Ctrl/Meta/Alt가 있으면 다른 단축키
+  * 소유권을 침범하지 않는다. `Process`는 code가 실제 물리 키를 알려줄 때만 처리한다.
+  */
+ export function resolveCellBlockLetterShortcut(
+   event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey'>,
+-  context: { inCellSelectionMode: boolean },
++  context: { inCellSelectionMode: boolean; multiCell?: boolean },
+ ): CellBlockLetterShortcutResolution {
+   if (!context.inCellSelectionMode || event.ctrlKey || event.metaKey || event.altKey) return null;
+ 
+   const key = event.key.toLowerCase();
+   const code = event.code.toLowerCase();
+-  if (key === 's' || event.key === 'ㄴ' || code === 'keys') {
+-    return { kind: 'dispatch', commandId: 'table:cell-split' };
+-  }
+-  if (key === 'm' || event.key === 'ㅡ' || code === 'keym') {
+-    return { kind: 'dispatch', commandId: 'table:cell-merge' };
+-  }
+-  return null;
++  // [wenote] 한컴처럼 M 합치기·S 나누기에 더해 L 셀마다 테두리/배경, C 하나의 셀처럼 테두리/배경,
++  // P 표/셀 속성, H 높이를 같게, W 너비를 같게.
++  const hit = CELL_BLOCK_LETTERS.find(([latin, jamo, physical]) => key === latin || event.key === jamo || code === physical);
++  if (!hit) return null;
++  // 한 칸만 고른 C는 '하나의 셀처럼'이 없으므로 그 칸의 테두리/배경을 연다.
++  if (hit[3] === 'table:border-one' && context.multiCell === false) return { kind: 'dispatch', commandId: 'table:border-each' };
++  return { kind: 'dispatch', commandId: hit[3] };
+ }
+diff --git a/rhwp-studio/src/command/shortcut-map.ts b/rhwp-studio/src/command/shortcut-map.ts
+index 5fe46dd..dc1f0fd 100644
+--- a/rhwp-studio/src/command/shortcut-map.ts
++++ b/rhwp-studio/src/command/shortcut-map.ts
+@@ -82,6 +82,8 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
+ 
+   // 입력
+   [{ key: 'f10', alt: true }, 'insert:symbols'],
++  // [wenote] 한컴 문자표 Ctrl+F10
++  [{ key: 'f10', ctrl: true }, 'insert:symbols'],
+ 
+   // 쪽
+   [{ key: 'enter', ctrl: true }, 'page:break'],
+@@ -127,6 +129,13 @@ export const defaultShortcuts: [ShortcutDef, string][] = [
+   [{ key: 'ㅊ', alt: true, shift: true }, 'format:align-center'],
+   [{ key: 'd', alt: true, shift: true }, 'format:align-distribute'], // 배분 정렬 (재매핑)
+   [{ key: 'ㅇ', alt: true, shift: true }, 'format:align-distribute'],
++  // [wenote] 한컴 원래 키도 받는다. 데스크톱 앱에는 브라우저 충돌이 없고, 웹에서도 브라우저가 내주면 쓴다.
++  [{ key: 'c', code: 'KeyC', ctrl: true, shift: true }, 'format:align-center'],
++  [{ key: 'ㅊ', ctrl: true, shift: true }, 'format:align-center'],
++  [{ key: 'r', code: 'KeyR', ctrl: true, shift: true }, 'format:align-right'],
++  [{ key: 'ㄱ', ctrl: true, shift: true }, 'format:align-right'],
++  [{ key: 't', code: 'KeyT', ctrl: true, shift: true }, 'format:align-distribute'],
++  [{ key: 'ㅅ', ctrl: true, shift: true }, 'format:align-distribute'],
+ 
+   // 표
+   [{ key: 'enter', alt: true }, 'table:insert-row-col'],
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+index 8a21083..f932dba 100644
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -62,6 +62,14 @@ const CELL_BLOCK_GLOBAL_COMMANDS = new Set([
+   'format:bold',
+   'format:italic',
+   'format:underline',
++  // [wenote] 한컴처럼 F5 블록에서 정렬·글자 크기도 고른 칸 모두에 주고 블록을 유지한다.
++  'format:align-left',
++  'format:align-center',
++  'format:align-right',
++  'format:align-justify',
++  'format:align-distribute',
++  'format:font-size-increase',
++  'format:font-size-decrease',
+ ]);
+ 
+ function dispatchCellBlockGlobalShortcut(this: any, e: KeyboardEvent): boolean {
+@@ -131,6 +139,7 @@ function dispatchCellBlockLetterShortcut(this: any, e: KeyboardEvent): boolean {
+   if (!this.dispatcher) return false;
+   const resolution = resolveCellBlockLetterShortcut(e, {
+     inCellSelectionMode: this.cursor.isInCellSelectionMode(),
++    multiCell: this.hasMultiCellSelection?.() ?? false,
+   });
+   if (!resolution) return false;
+ 
+@@ -142,6 +151,51 @@ function dispatchCellBlockLetterShortcut(this: any, e: KeyboardEvent): boolean {
+   return true;
+ }
+ 
++/**
++ * [wenote] 한컴처럼 표 칸의 Ctrl+Backspace는 지금 줄(F5 블록이면 고른 줄 모두)을 지운다.
++ * 모든 줄을 고르면 표를 지운다. 지운 뒤 커서는 같은 칸 위치의 남은 줄로 간다.
++ */
++function deleteTableRowsByKey(this: any, range: { startRow: number; endRow: number } | null): void {
++  const pos = this.cursor.getPosition();
++  if (pos.parentParaIndex === undefined || pos.controlIndex === undefined || pos.cellIndex === undefined) return;
++  const sec = pos.sectionIndex, ppi = pos.parentParaIndex, ci = pos.controlIndex;
++  const info = this.wasm.getCellInfo(sec, ppi, ci, pos.cellIndex);
++  const start = range ? range.startRow : info.row;
++  const end = range ? range.endRow : info.row;
++  const { rowCount } = this.wasm.getTableDimensions(sec, ppi, ci);
++  if (end - start + 1 >= rowCount) {
++    this.dispatcher?.dispatch('table:delete');
++    return;
++  }
++  try {
++    this.executeOperation({ kind: 'snapshot', operationType: 'deleteTableRow', operation: (wasm: any) => {
++      for (let row = end; row >= start; row--) {
++        if (!wasm.deleteTableRow(sec, ppi, ci, row).ok) throw new Error('줄을 지우지 못했어요.');
++      }
++      const dims = wasm.getTableDimensions(sec, ppi, ci);
++      const row = Math.min(start, dims.rowCount - 1);
++      let cellIndex = 0;
++      for (let i = 0; i < dims.cellCount; i++) {
++        const cell = wasm.getCellInfo(sec, ppi, ci, i);
++        if (cell.row <= row && row < cell.row + Math.max(1, cell.rowSpan)
++          && cell.col <= info.col && info.col < cell.col + Math.max(1, cell.colSpan)) { cellIndex = i; break; }
++      }
++      return { ...pos, cellIndex, cellParaIndex: 0, charOffset: 0,
++        cellPath: pos.cellPath?.map((entry: any, i: number) => i === 0 ? { ...entry, cellIndex, cellParaIndex: 0 } : entry) };
++    } });
++  } catch (error) {
++    console.warn('[wenote] 줄 지우기 실패', error);
++  }
++}
++
++/** [wenote] Ctrl+Backspace 줄 지우기 대상: 본문 표의 칸(글상자·중첩 표 제외). macOS Cmd+Backspace는 그대로 둔다. */
++function isTableRowDeleteKey(this: any, e: KeyboardEvent): boolean {
++  return e.key === 'Backspace' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
++    && this.cursor.isInCell() && !this.cursor.isInTextBox()
++    && (this.cursor.getPosition().cellPath?.length ?? 0) <= 1
++    && !this.isFormMode?.();
++}
++
+ function createRhwpClipboardToken(): string {
+   try {
+     if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+@@ -1378,6 +1432,17 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
+       }
+       return;
+     }
++    // [wenote] F5 블록에서 Ctrl+Backspace → 고른 줄을 모두 지운다.
++    if (isTableRowDeleteKey.call(this, e)) {
++      e.preventDefault();
++      if (this.cursor.isProtectedCellSelectionMode()) return;
++      const range = this.cursor.getSelectedCellRange();
++      this.cursor.exitCellSelectionMode();
++      this.cellSelectionRenderer?.clear();
++      deleteTableRowsByKey.call(this, range);
++      this.updateCaret();
++      return;
++    }
+     const cellArrowAction = getCellSelectionArrowAction(e);
+     if (cellArrowAction === 'resize') {
+       e.preventDefault();
+@@ -1759,6 +1824,13 @@ export function handleCtrlKey(this: any, e: KeyboardEvent): void {
+     return;
+   }
+ 
++  // [wenote] 표 칸에서 고른 글이 없을 때 Ctrl+Backspace는 단어 지우기 대신 지금 줄을 지운다(한컴).
++  if (isTableRowDeleteKey.call(this, e) && !this.cursor.hasSelection()) {
++    e.preventDefault();
++    deleteTableRowsByKey.call(this, null);
++    return;
++  }
++
+   // 커맨드 시스템에 없는 직접 처리 (Ctrl/Cmd+Backspace, Ctrl+Home/End, Ctrl/Cmd+Arrow 등)
+   switch (e.key.toLowerCase()) {
+     case 'backspace': {
+diff --git a/rhwp-studio/tests/wenote-hancom-keys.test.ts b/rhwp-studio/tests/wenote-hancom-keys.test.ts
+new file mode 100644
+index 0000000..3d2387f
+--- /dev/null
++++ b/rhwp-studio/tests/wenote-hancom-keys.test.ts
+@@ -0,0 +1,38 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++
++import { defaultShortcuts, matchShortcut } from '../src/command/shortcut-map.ts';
++import { resolveCellBlockLetterShortcut } from '../src/command/contextual-shortcut.ts';
++
++const ev = (input: Partial<KeyboardEvent>) => ({
++  key: input.key ?? '', code: input.code ?? '', shiftKey: input.shiftKey ?? false,
++  ctrlKey: input.ctrlKey ?? false, metaKey: input.metaKey ?? false, altKey: input.altKey ?? false,
++}) as KeyboardEvent;
++const letter = (input: Partial<KeyboardEvent>, multiCell = true) =>
++  resolveCellBlockLetterShortcut(ev(input), { inCellSelectionMode: true, multiCell })?.commandId ?? null;
++
++test('[wenote] F5 셀 블록의 한컴 글자 단축키 (영문·두벌식·물리 키)', () => {
++  for (const [latin, jamo, code, id] of [
++    ['l', 'ㅣ', 'KeyL', 'table:border-each'], ['c', 'ㅊ', 'KeyC', 'table:border-one'],
++    ['p', 'ㅔ', 'KeyP', 'table:cell-props'], ['h', 'ㅗ', 'KeyH', 'table:cell-height-equal'],
++    ['w', 'ㅈ', 'KeyW', 'table:cell-width-equal'], ['m', 'ㅡ', 'KeyM', 'table:cell-merge'], ['s', 'ㄴ', 'KeyS', 'table:cell-split'],
++  ]) {
++    assert.equal(letter({ key: latin }), id);
++    assert.equal(letter({ key: latin.toUpperCase(), shiftKey: true }), id);
++    assert.equal(letter({ key: jamo }), id);
++    assert.equal(letter({ key: 'Process', code }), id);
++  }
++  assert.equal(letter({ key: 'c' }, false), 'table:border-each', '한 칸이면 셀마다 테두리');
++  assert.equal(letter({ key: 'l', ctrlKey: true }), null);
++  assert.equal(resolveCellBlockLetterShortcut(ev({ key: 'l' }), { inCellSelectionMode: false }), null);
++});
++
++test('[wenote] 한컴 정렬 Ctrl+Shift+C/R/T와 문자표 Ctrl+F10', () => {
++  const cmd = (input: Partial<KeyboardEvent>) => matchShortcut(ev(input), defaultShortcuts, 'other');
++  assert.equal(cmd({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }), 'format:align-center');
++  assert.equal(cmd({ key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true }), 'format:align-right');
++  assert.equal(cmd({ key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true }), 'format:align-distribute');
++  assert.equal(cmd({ key: 'L', code: 'KeyL', ctrlKey: true, shiftKey: true }), 'format:align-left');
++  assert.equal(cmd({ key: 'F10', ctrlKey: true }), 'insert:symbols');
++  assert.equal(cmd({ key: 'c', ctrlKey: true }), null, 'Ctrl+C 복사는 그대로');
++});

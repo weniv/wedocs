@@ -1,0 +1,437 @@
+diff --git a/rhwp-studio/tests/bridge-host-document-lifetime.test.ts b/rhwp-studio/tests/bridge-host-document-lifetime.test.ts
+new file mode 100644
+index 0000000..d2522ea
+--- /dev/null
++++ b/rhwp-studio/tests/bridge-host-document-lifetime.test.ts
+@@ -0,0 +1,116 @@
++import test, { before, after, afterEach } from 'node:test';
++import assert from 'node:assert/strict';
++import { fileURLToPath } from 'node:url';
++import path from 'node:path';
++import { createServer, type ViteDevServer } from 'vite';
++
++// Execute the real bridge through Vite's TS loader. Only the WASM dependency is
++// substituted; no browser, font provider, product source, or fixture is changed.
++const root = fileURLToPath(new URL('../', import.meta.url));
++const queue: Array<() => object> = [];
++const globalRef = globalThis as typeof globalThis & { __rhwpLifetimeDocument?: () => object };
++let server: ViteDevServer;
++let WasmBridge: any;
++before(async () => {
++  globalRef.__rhwpLifetimeDocument = () => {
++    const create = queue.shift(); assert.ok(create, 'unexpected WASM document construction'); return create();
++  };
++  server = await createServer({ root, configFile: false, logLevel: 'error',
++    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
++    resolve: { alias: { '@': path.join(root, 'src') } },
++    plugins: [{ name: 'host-document-lifetime-wasm-mock', enforce: 'pre',
++      resolveId(id) { if (id === '@wasm/rhwp.js') return '\0lifetime-wasm'; },
++      load(id) { if (id === '\0lifetime-wasm') return `
++        export default async function init() {}
++        export class HwpDocument {
++          constructor() { return globalThis.__rhwpLifetimeDocument(); }
++          static openWithPassword() { return globalThis.__rhwpLifetimeDocument(); }
++        }
++        export function version() { return 'test-mock'; }
++      `; },
++    }],
++  });
++  ({ WasmBridge } = await server.ssrLoadModule('/src/core/wasm-bridge.ts'));
++});
++afterEach(() => { assert.equal(queue.length, 0, 'all requested constructors must be consumed'); });
++after(async () => { delete globalRef.__rhwpLifetimeDocument; await server?.close(); });
++
++function fixture() {
++  const bridge = new WasmBridge(), events: string[] = [];
++  const make = (name: string, failing: string | null = null) => ({ name, freed: 0,
++    convertToEditable() { events.push(`${name}:editable`); if (failing === 'editable') throw new Error('prepare failed'); },
++    ensureParagraphStableIds() { events.push(`${name}:stable-ids`); },
++    setFileName() { events.push(`${name}:filename`); if (failing === 'filename') throw new Error('filename failed'); },
++    pageCount: () => 1,
++    getDocumentInfo: () => JSON.stringify({ name, pageCount: 1 }),
++    getExternalImageBasenames: () => '[]',
++    free() { this.freed++; events.push(`${name}:free:active=${bridge.borrowDocumentHandle()?.name ?? 'none'}`); },
++  });
++  const load = (doc: ReturnType<typeof make>) => {
++    queue.push(() => doc); return bridge.loadDocument(Uint8Array.of(1, 2, 3), doc.name);
++  };
++  return { bridge, events, make, load };
++}
++
++test('새 문서 준비와 commit이 끝난 뒤 이전 unretained 문서를 정확히 한 번 해제한다', () => {
++  const f = fixture(), first = f.make('first'), second = f.make('second');
++  f.load(first); f.events.length = 0;
++  assert.equal(f.load(second).name, 'second');
++  assert.equal(f.bridge.borrowDocumentHandle(), second); assert.equal(first.freed, 1); assert.equal(second.freed, 0);
++  assert.deepEqual(f.events, ['second:editable', 'second:stable-ids', 'second:filename', 'first:free:active=second']);
++  f.bridge.releaseDocument(); assert.equal(first.freed, 1); assert.equal(second.freed, 1);
++});
++
++for (const failure of ['construct', 'editable', 'filename']) {
++  test(`${failure} 실패는 이전 문서·세대를 보존하고 만들어진 후보만 해제한다`, () => {
++    const f = fixture(), first = f.make('first'), second = f.make('second', failure);
++    f.load(first); const generation = f.bridge.documentGeneration, fileName = f.bridge.fileName;
++    queue.push(() => { if (failure === 'construct') throw new Error('constructor failed'); return second; });
++    assert.throws(() => f.bridge.loadDocument(Uint8Array.of(4), 'failed'));
++    assert.equal(f.bridge.borrowDocumentHandle(), first); assert.equal(first.freed, 0);
++    assert.equal(f.bridge.documentGeneration, generation); assert.equal(f.bridge.fileName, fileName);
++    assert.equal(second.freed, failure === 'construct' ? 0 : 1);
++    f.bridge.releaseDocument(); assert.equal(first.freed, 1);
++  });
++}
++
++test('같은 문서를 두 번 retain하면 마지막 release 뒤에만 한 번 해제한다', () => {
++  const f = fixture(), first = f.make('first'), second = f.make('second');
++  f.load(first); const a = f.bridge.retainHostDocument(), b = f.bridge.retainHostDocument(); f.load(second);
++  assert.equal(first.freed, 0); f.bridge.releaseHostDocument(a); assert.equal(first.freed, 0);
++  f.bridge.releaseHostDocument(b); assert.equal(first.freed, 1);
++  f.bridge.releaseHostDocument(b); assert.equal(first.freed, 1, '중복 release는 이중 해제하지 않는다');
++  f.bridge.releaseDocument(); assert.equal(second.freed, 1);
++});
++
++test('retained 문서를 복구하면 교체된 문서만 해제하며 현재 문서는 releaseDocument까지 보존한다', () => {
++  const f = fixture(), first = f.make('first'), second = f.make('second');
++  f.load(first); const saved = f.bridge.retainHostDocument(); f.load(second);
++  assert.equal(f.bridge.restoreHostDocument(saved).name, 'first');
++  assert.equal(f.bridge.borrowDocumentHandle(), first); assert.equal(first.freed, 0); assert.equal(second.freed, 1);
++  f.bridge.releaseHostDocument(saved); assert.equal(first.freed, 0);
++  f.bridge.releaseDocument(); assert.equal(first.freed, 1); assert.equal(second.freed, 1);
++});
++
++test('전체 해제는 현재 문서와 다중 retained 문서를 중복 없이 정리한다', () => {
++  const f = fixture(), first = f.make('first'), second = f.make('second');
++  f.load(first); f.bridge.retainHostDocument(); f.bridge.retainHostDocument();
++  f.load(second); f.bridge.retainHostDocument(); f.bridge.releaseDocument();
++  assert.equal(first.freed, 1); assert.equal(second.freed, 1); assert.equal(f.bridge.borrowDocumentHandle(), null);
++});
++
++test('암호 보호 의도는 실패한 교체에서 보존되고 retained 복구와 함께 돌아온다', () => {
++  const f = fixture(), protectedDoc = f.make('protected'), failed = f.make('failed', 'filename'), plain = f.make('plain');
++  queue.push(() => protectedDoc);
++  f.bridge.loadDocumentWithPassword(Uint8Array.of(1), 'synthetic-test-password', 'protected');
++  assert.equal(f.bridge.requiresPasswordForSave, true);
++  const saved = f.bridge.retainHostDocument();
++  assert.throws(() => f.load(failed));
++  assert.equal(f.bridge.borrowDocumentHandle(), protectedDoc); assert.equal(f.bridge.requiresPasswordForSave, true);
++  assert.equal(protectedDoc.freed, 0); assert.equal(failed.freed, 1);
++  f.load(plain); assert.equal(f.bridge.requiresPasswordForSave, false); assert.equal(protectedDoc.freed, 0);
++  f.bridge.restoreHostDocument(saved);
++  assert.equal(f.bridge.requiresPasswordForSave, true); assert.equal(f.bridge.fileName, 'protected'); assert.equal(plain.freed, 1);
++  f.bridge.releaseHostDocument(saved); assert.equal(protectedDoc.freed, 0);
++  f.bridge.releaseDocument(); assert.equal(protectedDoc.freed, 1);
++});
+diff --git a/rhwp-studio/tests/canvaskit-font-plan.test.ts b/rhwp-studio/tests/canvaskit-font-plan.test.ts
+index 26fc288..6cdb004 100644
+--- a/rhwp-studio/tests/canvaskit-font-plan.test.ts
++++ b/rhwp-studio/tests/canvaskit-font-plan.test.ts
+@@ -29,20 +29,25 @@ test('CanvasKit font plan follows the existing Hanyang Jung Gothic substitution'
+   assert.ok(plan.sources[0].aliases.includes('HY중고딕'));
+ });
+ 
+-test('CanvasKit font plan uses KoPub SFNT originals while CSS keeps web formats', () => {
+-  const plan = resolveCanvasKitFontPlan([
++test('앱 CanvasKit KoPub 계획은 CDN 대신 오프라인 카탈로그를 유지한다', () => {
++  const requested = [
+     'KoPub돋움체 Light',
+     'KoPub바탕체 Bold',
+     'KoPubWorld돋움체 Medium',
+     'KoPubWorld바탕체 Light',
+-  ]);
++  ];
++  const plan = resolveCanvasKitFontPlan(requested);
+ 
+   assert.deepEqual(plan.unavailableFonts, []);
+   const sourceFor = (family: string) => plan.sources.find(source => source.aliases.includes(family));
+-  assert.match(sourceFor('KoPub돋움체 Light')?.url ?? '', /font-kopub@1\.0\.2\/fonts\/KoPubDotum-Light\.ttf$/);
+-  assert.match(sourceFor('KoPub바탕체 Bold')?.url ?? '', /font-kopub@1\.0\.2\/fonts\/KoPubBatang-Bold\.ttf$/);
+-  assert.match(sourceFor('KoPubWorld돋움체 Medium')?.url ?? '', /font-kopubworld@1\.0\.3\/fonts\/KoPubWorld-Dotum-Medium\.otf$/);
+-  assert.match(sourceFor('KoPubWorld바탕체 Light')?.url ?? '', /font-kopubworld@1\.0\.3\/fonts\/KoPubWorld-Batang-Light\.otf$/);
++  // offline:font는 네트워크 공급을 막는 표식이다. 실제 face bytes의 공급은
++  // host-font-provider 검사가 별도로 증명하며 이 표식을 로드 성공으로 보지 않는다.
++  for (const family of requested) assert.equal(sourceFor(family)?.url, 'offline:font', family);
++  for (const source of plan.sources) assert.doesNotMatch(source.url, /^https?:\/\//i);
++  const bundled = resolveCanvasKitFontPlan(['Noto Sans KR'], { localFontBaseUrl: 'file:///owned/fonts/' });
++  assert.deepEqual(bundled.unavailableFonts, []);
++  assert.equal(bundled.sources.length, 1);
++  assert.equal(bundled.sources[0].url, 'file:///owned/fonts/NotoSansKR-Regular.woff2');
+ });
+ 
+ test('CanvasKit font plan fails closed for unavailable surface fonts', () => {
+diff --git a/rhwp-studio/tests/extension-settings-build-switch.test.ts b/rhwp-studio/tests/extension-settings-build-switch.test.ts
+index adc575f..e6d8c8f 100644
+--- a/rhwp-studio/tests/extension-settings-build-switch.test.ts
++++ b/rhwp-studio/tests/extension-settings-build-switch.test.ts
+@@ -38,10 +38,13 @@ async function withGlobals(
+   }
+ }
+ 
+-test('빌드 스위치가 없으면 비확장 환경 기본값은 외부 웹폰트 허용(false)이다', async () => {
++test('앱은 빌드 스위치 미지정 또는 false에서도 외부 웹폰트를 차단한다', async () => {
+   await withGlobals({}, async () => {
+     const settings = await loadExtensionViewerSettings();
+-    assert.equal(settings.disableExternalWebFonts, false);
++    assert.equal(settings.disableExternalWebFonts, true);
++  });
++  await withGlobals({ __RHWP_DISABLE_EXTERNAL_WEBFONTS__: false }, async () => {
++    assert.equal((await loadExtensionViewerSettings()).disableExternalWebFonts, true);
+   });
+ });
+ 
+@@ -52,7 +55,7 @@ test('빌드 스위치가 켜지면 비확장 환경 기본값이 외부 웹폰
+   });
+ });
+ 
+-test('확장 storage에 저장된 명시값은 빌드 스위치보다 우선한다', async () => {
++test('확장 storage의 허용 값은 앱의 오프라인 글꼴 계약을 해제하지 않는다', async () => {
+   const fakeChrome = {
+     runtime: {},
+     storage: {
+@@ -70,7 +73,12 @@ test('확장 storage에 저장된 명시값은 빌드 스위치보다 우선한
+     { __RHWP_DISABLE_EXTERNAL_WEBFONTS__: true, chrome: fakeChrome },
+     async () => {
+       const settings = await loadExtensionViewerSettings();
+-      assert.equal(settings.disableExternalWebFonts, false);
++      assert.equal(settings.disableExternalWebFonts, true);
+     },
+   );
++  await withGlobals({ __RHWP_DISABLE_EXTERNAL_WEBFONTS__: false, browser: {
++    storage: { local: { get: async () => ({ disableExternalWebFonts: false }) } },
++  } }, async () => {
++    assert.equal((await loadExtensionViewerSettings()).disableExternalWebFonts, true);
++  });
+ });
+diff --git a/rhwp-studio/tests/font-loader-offline-mode.test.ts b/rhwp-studio/tests/font-loader-offline-mode.test.ts
+index 885423b..31fb2ee 100644
+--- a/rhwp-studio/tests/font-loader-offline-mode.test.ts
++++ b/rhwp-studio/tests/font-loader-offline-mode.test.ts
+@@ -1,6 +1,8 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
++import { readFileSync } from 'node:fs';
+ import { loadWebFonts } from '../src/core/font-loader.ts';
++import { setHostFontProvider, prepareHostFontCatalog, resolveRendererLocalFont, loadRendererLocalFont } from '../src/core/local-fonts.ts';
+ 
+ const JSDELIVR_HOSTNAME = 'cdn.jsdelivr.net';
+ const CSS_URL_PATTERN = /url\((?:"([^"]+)"|'([^']+)'|([^'")]+))\)/g;
+@@ -10,7 +12,7 @@ function extractFontUrls(source: string): URL[] {
+     match[1] ?? match[2] ?? match[3] ?? ''
+   ).trim()).flatMap(rawUrl => {
+     try {
+-      return [new URL(rawUrl)];
++      return [new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl)];
+     } catch {
+       return [];
+     }
+@@ -29,7 +31,11 @@ function usesExternalFontUrl(source: string): boolean {
+   ));
+ }
+ 
+-test('외부 웹폰트 사용 안 함 옵션은 CDN @font-face와 FontFace.load를 건너뛴다', async () => {
++test('앱의 기본·명시 허용 설정도 CDN을 열지 않으며 bundled 글꼴은 유지한다', async () => {
++  for (const remote of ['http://font.invalid/a.woff2', 'https://font.invalid/a.woff2', '//font.invalid/a.woff2']) {
++    assert.equal(usesExternalFontUrl(`url("${remote}")`), true, '원격 URL을 거짓 음성으로 숨기지 않는다');
++  }
++  assert.equal(usesExternalFontUrl('url(fonts/NotoSansKR-Regular.woff2)'), false);
+   const styles: Array<{ id: string; textContent: string }> = [];
+   const fontFaceRequests: Array<{ family: string; source: string }> = [];
+   const previousDocument = (globalThis as typeof globalThis & { document?: unknown }).document;
+@@ -83,17 +89,27 @@ test('외부 웹폰트 사용 안 함 옵션은 CDN @font-face와 FontFace.load
+   });
+ 
+   try {
+-    await loadWebFonts([], undefined, { disableExternalWebFonts: true });
++    await loadWebFonts(['Noto Sans KR'], undefined, { disableExternalWebFonts: true });
+ 
+     assert.equal(styles.length, 1);
+     assert.equal(usesJsDelivrFontUrl(styles[0].textContent), false);
+     assert.equal(fontFaceRequests.some(request => usesExternalFontUrl(request.source)), false);
++    assert.ok(fontFaceRequests.some(request => request.family === 'Noto Sans KR'
++      && request.source.includes('fonts/NotoSansKR-Regular.woff2')), 'bundled face를 실제 로더가 요청해야 한다');
+ 
+     fontFaceRequests.length = 0;
+-    await loadWebFonts([]);
++    await loadWebFonts(['KoPub돋움체 Light']);
+ 
+-    assert.equal(usesJsDelivrFontUrl(styles[0].textContent), true);
+-    assert.equal(fontFaceRequests.some(request => usesJsDelivrFontUrl(request.source)), true);
++    assert.equal(usesExternalFontUrl(styles[0].textContent), false);
++    assert.ok(fontFaceRequests.some(request => request.family === 'KoPub돋움체 Light'
++      && request.source.includes('offline:font')), '기본 경로의 원격 face는 오프라인 표식으로 차단한다');
++    assert.equal(fontFaceRequests.some(request => usesExternalFontUrl(request.source)), false);
++    fontFaceRequests.length = 0;
++    await loadWebFonts(['KoPub바탕체 Bold'], undefined, { disableExternalWebFonts: false });
++    assert.equal(usesExternalFontUrl(styles[0].textContent), false);
++    assert.ok(fontFaceRequests.some(request => request.family === 'KoPub바탕체 Bold'
++      && request.source.includes('offline:font')), '명시 허용 값도 앱의 원격 차단을 해제하지 않는다');
++    assert.equal(fontFaceRequests.some(request => usesExternalFontUrl(request.source)), false);
+   } finally {
+     Object.defineProperty(globalThis, 'document', {
+       configurable: true,
+@@ -106,7 +122,7 @@ test('외부 웹폰트 사용 안 함 옵션은 CDN @font-face와 FontFace.load
+   }
+ });
+ 
+-test('문서 글꼴은 시스템에 없을 때만 조건부 웹폰트로 등록한다', async () => {
++test('시스템 글꼴은 덮지 않고 나머지 문서 face는 CDN 없는 카탈로그로 등록한다', async () => {
+   const styles: Array<{ id: string; textContent: string }> = [];
+   const fontFaceRequests: Array<{ family: string; source: string }> = [];
+   const previousDocument = (globalThis as typeof globalThis & { document?: unknown }).document;
+@@ -200,49 +216,48 @@ test('문서 글꼴은 시스템에 없을 때만 조건부 웹폰트로 등록
+       debugLogs.some(log => (
+         log.includes('CDN 로드 성공')
+         && log.includes('KoPubWorld돋움체 Medium')
+-        && log.includes('KoPubWorld-Dotum-Medium.woff2')
++        && log.includes('offline:font')
+       )),
+       true,
+     );
+     assert.equal(
+       fontFaceRequests.some(request => (
+-        request.source.includes('korea-government-symbol-font@v1.0.0/fonts/Government_16040911.ttf')
++        request.family === '정부상징 부처명_16040911' && request.source.includes('offline:font')
+         && request.source.includes("format('truetype')")
+       )),
+       true,
+     );
+     assert.equal(
+       fontFaceRequests.some(request => (
+-        request.source.includes('font-kopub@1.0.2/fonts/KoPubDotum-Medium.woff')
++        request.family === 'KoPub돋움체 Medium' && request.source.includes('offline:font')
+         && request.source.includes("format('woff')")
+       )),
+       true,
+     );
+     assert.equal(
+-      fontFaceRequests.some(request => request.source.includes(
+-        'font-kopub@1.0.2/fonts/KoPubBatang-Medium.woff',
+-      )),
++      fontFaceRequests.some(request => request.family === 'KoPubBatangMedium'
++        && request.source.includes('offline:font') && request.source.includes("format('woff')")),
+       true,
+     );
+     assert.equal(
+       fontFaceRequests.some(request => (
+-        request.source.includes('font-kopubworld@1.0.3/fonts/KoPubWorld-Dotum-Medium.woff2')
++        request.family === 'KoPubWorld돋움체 Medium' && request.source.includes('offline:font')
+         && request.source.includes("format('woff2')")
+       )),
+       true,
+     );
+     assert.equal(
+-      fontFaceRequests.some(request => request.source.includes(
+-        'projectnoonnu/2410-3@1.0/Title_Medium.woff',
+-      )),
++      fontFaceRequests.some(request => request.family === '경기천년제목 Medium'
++        && request.source.includes('offline:font') && request.source.includes("format('woff')")),
+       true,
+     );
+     assert.equal(
+-      fontFaceRequests.some(request => request.source.includes(
+-        '@noonnu/62570che@0.1.0/fonts/62570-normal.woff',
+-      )),
++      fontFaceRequests.some(request => request.family === '62570체'
++        && request.source.includes('offline:font') && request.source.includes("format('woff')")),
+       true,
+     );
++    assert.equal(usesExternalFontUrl(styles[0].textContent), false);
++    assert.equal(fontFaceRequests.some(request => usesExternalFontUrl(request.source)), false);
+   } finally {
+     Object.defineProperty(globalThis, 'document', {
+       configurable: true,
+@@ -255,3 +270,32 @@ test('문서 글꼴은 시스템에 없을 때만 조건부 웹폰트로 등록
+     console.debug = previousConsoleDebug;
+   }
+ });
++
++test('오프라인 상태에서도 host metadata와 실제 로컬 SFNT bytes를 별도로 공급한다', async () => {
++  const bytes = Uint8Array.from(readFileSync(new URL('../../tests/fixtures/fonts/RHWPBitmapSvgGlyphSmoke.ttf', import.meta.url)));
++  let reads = 0, networkRequests = 0, disposed = 0;
++  const previousFetch = globalThis.fetch;
++  globalThis.fetch = async () => { networkRequests++; throw new Error('No remote font requests are allowed'); };
++  try {
++    await setHostFontProvider({
++      getSnapshot: async () => ({ revision: 'owned-local-r1', faces: [{ id: 'owned-local-face', family: 'Offline Host',
++        fullName: 'Offline Host Regular', postscriptName: 'OfflineHost-Regular', style: 'Regular', weight: 400,
++        slant: 'normal', aliases: ['KoPub돋움체 Light'] }] }),
++      readFace: async (id, revision, signal) => {
++        assert.equal(id, 'owned-local-face'); assert.equal(revision, 'owned-local-r1'); assert.equal(signal.aborted, false);
++        reads++; return { bytes: bytes.slice().buffer, faceIndex: 0 };
++      },
++      subscribe: () => () => { disposed++; },
++    });
++    await prepareHostFontCatalog();
++    assert.equal(reads, 0, '카탈로그 조회는 bytes를 미리 읽지 않는다');
++    const face = resolveRendererLocalFont('KoPub돋움체 Light', { weight: 400, slant: 'normal' });
++    assert.ok(face?.hostReference, '선택한 로컬 face의 신원을 보존한다');
++    const [first, second] = await Promise.all([loadRendererLocalFont(face), loadRendererLocalFont(face)]);
++    assert.ok(first && second); assert.equal(first, second); assert.equal(reads, 1);
++    assert.deepEqual(new Uint8Array(first.bytes), bytes); assert.equal(first.faceIndex, 0);
++    assert.equal(networkRequests, 0);
++    assert.equal(resolveRendererLocalFont('unavailable-owned-face', { weight: 400, slant: 'normal' }), null);
++  } finally { await setHostFontProvider(null); globalThis.fetch = previousFetch; }
++  assert.equal(disposed, 1);
++});
+diff --git a/rhwp-studio/tests/hwp-password-open.test.ts b/rhwp-studio/tests/hwp-password-open.test.ts
+index 6df05c7..2d91ebb 100644
+--- a/rhwp-studio/tests/hwp-password-open.test.ts
++++ b/rhwp-studio/tests/hwp-password-open.test.ts
+@@ -170,7 +170,14 @@ test('WasmBridge는 다음 문서를 모두 준비한 뒤에만 기존 문서를
+   assert.match(atomic, /const previousDoc = this\.doc;\s*this\.doc = nextDoc;/, '준비 성공 뒤에만 현재 문서를 교체한다');
+   assert.match(atomic, /this\._requiresPasswordForSave = requiresPasswordForSave;/,
+     '문서 교체가 성공한 뒤 같은 commit 구간에서 보호 의도를 갱신한다');
+-  assert.match(atomic, /if \(previousDoc\)[\s\S]*previousDoc\.free\(\)/, '교체 완료 뒤에만 이전 문서를 해제한다');
++  const atomicCode = codeOnly(atomic);
++  const commitAt = atomicCode.indexOf('this.doc = nextDoc;');
++  const freeAt = atomicCode.indexOf('previousDoc.free()');
++  assert.ok(commitAt >= 0 && freeAt > commitAt, '교체 완료 뒤에만 이전 문서를 해제한다');
++  assert.match(atomicCode, /if \(previousDoc && !this\.hostDocuments\.has\(previousDoc\)\)/,
++    'host history가 보유한 이전 문서는 마지막 release까지 살아 있어야 한다');
++  // prepare 실패/commit 순서/retain refcount/free 1회는
++  // bridge-host-document-lifetime.test.ts에서 실제 WasmBridge로 실행한다.
+ 
+   const plainLoad = between(bridgeSource, 'loadDocument(data: Uint8Array', 'loadDocumentWithPassword');
+   assert.match(plainLoad, /loadDocumentAtomically\([\s\S]*false/, '평문 load는 보호 의도를 해제한다');
+diff --git a/rhwp-studio/tests/issue-6741-cellblock-delete-undo.test.ts b/rhwp-studio/tests/issue-6741-cellblock-delete-undo.test.ts
+index 8a06f82..a59d446 100644
+--- a/rhwp-studio/tests/issue-6741-cellblock-delete-undo.test.ts
++++ b/rhwp-studio/tests/issue-6741-cellblock-delete-undo.test.ts
+@@ -103,11 +103,17 @@ test('셀 블록 모드에서 Delete 는 블록을 유지한 채 선택 칸 내
+ 
+ test('되돌리기·다시실행은 셀 블록을 해제하지 않고 통과한다', () => {
+   const kb = codeOnly(source('src/engine/input-handler-keyboard.ts'));
+-  assert.match(
+-    kb,
+-    /const CELL_BLOCK_GLOBAL_COMMANDS = new Set\(\[\s*'edit:undo',\s*'edit:redo',\s*\]\)/,
+-    '셀 블록에서 유지 통과할 명령 집합이 없다',
+-  );
++  const declared = kb.match(/const CELL_BLOCK_GLOBAL_COMMANDS = new Set\(\[([\s\S]*?)\]\)/);
++  assert.ok(declared, '셀 블록에서 유지 통과할 명령 집합이 없다');
++  const commands = [...declared[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
++  assert.equal(commands.length, new Set(commands).size, '명령은 중복 없이 선언한다');
++  assert.deepEqual(new Set(commands), new Set([
++    'edit:undo', 'edit:redo', 'format:bold', 'format:italic', 'format:underline',
++  ]), 'Undo/Redo와 도구 막대와 같은 세 서식 명령만 블록을 유지한다');
++  const dispatcher = functionBodyFrom(kb, 'function dispatchCellBlockGlobalShortcut');
++  assert.match(dispatcher, /CELL_BLOCK_GLOBAL_COMMANDS\.has\(commandId\)/, '허용하지 않은 명령은 통과하지 않는다');
++  assert.match(dispatcher, /this\.dispatcher\.dispatch\(commandId\)/, '공통 dispatcher를 사용한다');
++  assert.doesNotMatch(dispatcher, /exitCellSelectionMode/, '통과 명령은 셀 블록을 해제하지 않는다');
+   const block = cellSelectionBranch(kb);
+   const passAt = block.indexOf('dispatchCellBlockGlobalShortcut.call(this, e)');
+   const fallthroughAt = block.lastIndexOf('this.cursor.exitCellSelectionMode();');
+diff --git a/rhwp-studio/tests/mutation-routing-guard.test.ts b/rhwp-studio/tests/mutation-routing-guard.test.ts
+index cef1f4e..5f0f346 100644
+--- a/rhwp-studio/tests/mutation-routing-guard.test.ts
++++ b/rhwp-studio/tests/mutation-routing-guard.test.ts
+@@ -264,7 +264,11 @@ const BASELINE: Readonly<Record<string, number>> = {
+   'src/ui/table-cell-props-dialog.ts': 2,
+   'src/ui/toolbar.ts': 4,
+   // engine/input-handler* — 드래그/nudge 등 직접-뮤테이션 최고밀도 영역.
+-  'src/engine/input-handler.ts': 35, // +1: 누름틀 제거 이관 시 removeFieldAt 이 양식모드(직접 유지)/일반모드(snapshot) 두 분기로 분리 / +1: Edit 오버레이 커밋이 셀 내부는 setFormValueInCell 로 분기(CheckBox 와 동일 조건 — 기존 flat 호출은 표 컨트롤 슬롯을 가리켜 실패) / +1: 셀 블록 글자 서식이 applyCharFormatInCell 을 executeOperation snapshot 안에서 호출(여러 셀에 걸친 글자 서식 커맨드 부재) / +1: 중첩 셀 블록 글자 서식도 applyCharFormatInCellByPath 를 같은 snapshot 안에서 호출 / +2: 머리말·꼬리말(applyParaFormatInHf)과 각주(applyParaFormatInFootnote) 문단 서식 배선 — 둘 다 snapshot 라우팅 / +2: #4121 HF 범위 치환·부분 글자 서식을 SubmodeSelectionSnapshotCommand 안에서 원자 기록 / +2: #6741 셀 블록 내용 지우기가 deleteRangeInCell·deleteRangeInCellByPath 를 executeOperation snapshot 안에서 호출(선택 칸 전체를 한 엔트리로)
++  // WENOTE +2: 표를 가로지르는 deleteSelection의 deleteTableControl/deleteRange.
++  // 일반 Delete는 executeOperation snapshot, 선택 plain-text 붙여넣기는
++  // 018의 단일 snapshot으로 삭제+삽입을 함께 기록한다. 실제 onPaste/CommandHistory
++  // Undo·Redo·실패 rollback은 plaintext-paste-atomic-history.test.ts가 검증한다.
++  'src/engine/input-handler.ts': 37, // +1: 누름틀 제거 이관 시 removeFieldAt 이 양식모드(직접 유지)/일반모드(snapshot) 두 분기로 분리 / +1: Edit 오버레이 커밋이 셀 내부는 setFormValueInCell 로 분기(CheckBox 와 동일 조건 — 기존 flat 호출은 표 컨트롤 슬롯을 가리켜 실패) / +1: 셀 블록 글자 서식이 applyCharFormatInCell 을 executeOperation snapshot 안에서 호출(여러 셀에 걸친 글자 서식 커맨드 부재) / +1: 중첩 셀 블록 글자 서식도 applyCharFormatInCellByPath 를 같은 snapshot 안에서 호출 / +2: 머리말·꼬리말(applyParaFormatInHf)과 각주(applyParaFormatInFootnote) 문단 서식 배선 — 둘 다 snapshot 라우팅 / +2: #4121 HF 범위 치환·부분 글자 서식을 SubmodeSelectionSnapshotCommand 안에서 원자 기록 / +2: #6741 셀 블록 내용 지우기가 deleteRangeInCell·deleteRangeInCellByPath 를 executeOperation snapshot 안에서 호출(선택 칸 전체를 한 엔트리로)
+   'src/engine/input-handler-connector.ts': 1,
+   'src/engine/input-handler-keyboard.ts': 21,
+   'src/engine/input-handler-mouse.ts': 3,

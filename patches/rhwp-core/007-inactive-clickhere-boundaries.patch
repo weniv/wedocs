@@ -1,0 +1,684 @@
+diff --git a/src/document_core/commands/text_editing.rs b/src/document_core/commands/text_editing.rs
+index 9f6f809..8a9360d 100644
+--- a/src/document_core/commands/text_editing.rs
++++ b/src/document_core/commands/text_editing.rs
+@@ -1,7 +1,9 @@
+ //! 텍스트 삽입/삭제/문단 분리·병합/범위 삭제/문단 쿼리 관련 native 메서드
+ 
+ use super::super::helpers::get_textbox_from_shape;
+-use super::super::queries::field_query::rebuild_char_offsets;
++use super::super::queries::field_query::{
++    rebuild_char_offsets, rebuild_char_offsets_with_leading_controls,
++};
+ use super::super::queries::rendering::FocusedPageTreePatch;
+ use super::formatting::restore_para_meta;
+ use crate::document_core::{
+@@ -897,6 +899,7 @@ struct FieldStartInsertion {
+     control_idx: usize,
+     start_char_idx: usize,
+     end_char_idx: usize,
++    leading_control_count: usize,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -907,6 +910,7 @@ struct SquareOleWrapChainForEnter {
+ }
+ 
+ fn active_field_matches(
++    para: &Paragraph,
+     active_field: Option<&ActiveFieldInfo>,
+     section_idx: usize,
+     para_idx: usize,
+@@ -914,14 +918,42 @@ fn active_field_matches(
+     control_idx: usize,
+ ) -> bool {
+     active_field.is_some_and(|af| {
+-        af.section_idx == section_idx
++        let same_location = af.section_idx == section_idx
+             && af.para_idx == para_idx
+-            && af.control_idx == control_idx
+             && match (&af.cell_path, cell_path) {
+                 (None, None) => true,
+                 (Some(a), Some(b)) => a.as_slice() == b,
+                 _ => false,
++            };
++        if !same_location {
++            return false;
++        }
++        if af.control_idx == control_idx {
++            return true;
++        }
++        // Typing inside an active nested field is also inside its ancestor.
++        // Equal visible boundaries alone do not establish nesting: sibling
++        // fields must still remain outside, and malformed counts cannot wrap.
++        let outer = para
++            .field_ranges
++            .iter()
++            .find(|fr| fr.control_idx == control_idx);
++        let inner = para
++            .field_ranges
++            .iter()
++            .find(|fr| fr.control_idx == af.control_idx);
++        match (outer, inner) {
++            (Some(outer), Some(inner)) => {
++                control_idx < af.control_idx
++                    && control_idx
++                        .checked_add(outer.inner_slot_count)
++                        .is_some_and(|last| af.control_idx <= last)
++                    && outer.start_char_idx <= inner.start_char_idx
++                    && inner.start_char_idx <= inner.end_char_idx
++                    && inner.end_char_idx <= outer.end_char_idx
+             }
++            _ => false,
++        }
+     })
+ }
+ 
+@@ -945,6 +977,7 @@ fn inactive_field_end_insertions(
+                 return None;
+             }
+             if active_field_matches(
++                para,
+                 active_field,
+                 section_idx,
+                 para_idx,
+@@ -1119,6 +1152,7 @@ fn inactive_field_start_insertions(
+     cell_path: Option<&[(usize, usize, usize)]>,
+     char_offset: usize,
+ ) -> Vec<FieldStartInsertion> {
++    let mut leading_control_count = None;
+     para.field_ranges
+         .iter()
+         .filter_map(|fr| {
+@@ -1131,6 +1165,7 @@ fn inactive_field_start_insertions(
+                 return None;
+             }
+             if active_field_matches(
++                para,
+                 active_field,
+                 section_idx,
+                 para_idx,
+@@ -1143,6 +1178,12 @@ fn inactive_field_start_insertions(
+                 control_idx: fr.control_idx,
+                 start_char_idx: fr.start_char_idx,
+                 end_char_idx: fr.end_char_idx,
++                leading_control_count: *leading_control_count.get_or_insert_with(|| {
++                    para.control_text_positions()
++                        .iter()
++                        .take_while(|&&at| at == 0)
++                        .count()
++                }),
+             })
+         })
+         .collect()
+@@ -1273,7 +1314,12 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(para) {
+-                rebuild_char_offsets(para);
++                rebuild_char_offsets_with_leading_controls(
++                    para,
++                    before_insertions
++                        .first()
++                        .map(|item| item.leading_control_count),
++                );
+             }
+         }
+ 
+@@ -1480,7 +1526,12 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(para) {
+-                rebuild_char_offsets(para);
++                rebuild_char_offsets_with_leading_controls(
++                    para,
++                    before_insertions
++                        .first()
++                        .map(|item| item.leading_control_count),
++                );
+             }
+         };
+         let picture_band_applied =
+@@ -1923,7 +1974,12 @@ impl DocumentCore {
+             keep_inactive_field_start_outside(cell_para, &before_insertions, new_chars_count);
+             keep_inactive_field_end_outside(cell_para, &outside_insertions, new_chars_count);
+             if has_clickhere_field_range(cell_para) {
+-                rebuild_char_offsets(cell_para);
++                rebuild_char_offsets_with_leading_controls(
++                    cell_para,
++                    before_insertions
++                        .first()
++                        .map(|item| item.leading_control_count),
++                );
+             }
+         }
+         debug_assert_eq!(deleted_count, delete_count);
+@@ -5847,7 +5903,12 @@ impl DocumentCore {
+         keep_inactive_field_start_outside(cell_para, &before_insertions, new_chars_count);
+         keep_inactive_field_end_outside(cell_para, &outside_insertions, new_chars_count);
+         if has_clickhere_field_range(cell_para) {
+-            rebuild_char_offsets(cell_para);
++            rebuild_char_offsets_with_leading_controls(
++                cell_para,
++                before_insertions
++                    .first()
++                    .map(|item| item.leading_control_count),
++            );
+         }
+ 
+         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
+diff --git a/src/document_core/queries/field_query.rs b/src/document_core/queries/field_query.rs
+index dea5bc4..d415a50 100644
+--- a/src/document_core/queries/field_query.rs
++++ b/src/document_core/queries/field_query.rs
+@@ -2762,27 +2762,64 @@ fn raw_slot_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, HwpError> {
+ /// 원본 char_offsets에서 컨트롤 배치 패턴을 보존하면서,
+ /// 텍스트 길이 변경(필드 값 삽입)에 맞게 오프셋을 재계산한다.
+ pub(crate) fn rebuild_char_offsets(para: &mut Paragraph) {
++    rebuild_char_offsets_with_leading_controls(para, None);
++}
++
++/// `leading_controls` is captured before an inactive field-start insertion.
++/// Its raw leading gap can contain FIELD_END slots, which are not controls.
++pub(crate) fn rebuild_char_offsets_with_leading_controls(
++    para: &mut Paragraph,
++    leading_controls: Option<usize>,
++) {
+     let text_chars: Vec<char> = para.text.chars().collect();
+     let text_len = text_chars.len();
+ 
+     // 원본 char_offsets에서 첫 문자 이전 컨트롤 수 추정
+     // (원본 gap / 8 = 컨트롤 수)
+-    let ctrls_before_text = if !para.char_offsets.is_empty() {
+-        para.char_offsets[0] as usize / 8
++    let original_leading = leading_controls
++        .unwrap_or_else(|| {
++            if !para.char_offsets.is_empty() {
++                para.char_offsets[0] as usize / 8
++            } else {
++                para.controls.len()
++            }
++        })
++        .min(para.controls.len());
++
++    // A formerly leading BEGIN may now follow outside prefix text. Replay
++    // its entire leading suffix there: controls inside that field must not
++    // escape in front of BEGIN. SecPr/ColPr and an outer field stay in place.
++    let ctrls_before_text = if leading_controls.is_some() {
++        para.field_ranges
++            .iter()
++            .filter(|fr| fr.control_idx < original_leading && fr.start_char_idx > 0)
++            .map(|fr| fr.control_idx)
++            .min()
++            .unwrap_or(original_leading)
+     } else {
+-        para.controls.len()
+-    }
+-    .min(para.controls.len());
++        original_leading
++    };
+ 
+     // FIELD_BEGIN: 이미 char_offsets의 첫 갭에 포함된 선행 컨트롤은 보존하고,
+     // 새로 삽입된 시작 위치 필드는 첫 문자 앞에도 갭을 추가해야 한다.
+     let mut field_begin_at: Vec<usize> = vec![0; text_len + 1];
+     for fr in &para.field_ranges {
+-        if fr.control_idx >= ctrls_before_text {
++        if fr.control_idx >= original_leading {
+             let idx = fr.start_char_idx.min(text_len);
+             field_begin_at[idx] += 1;
+         }
+     }
++    let mut suffix_at = 0;
++    for control_idx in ctrls_before_text..original_leading {
++        if let Some(fr) = para
++            .field_ranges
++            .iter()
++            .find(|fr| fr.control_idx == control_idx)
++        {
++            suffix_at = fr.start_char_idx.min(text_len);
++        }
++        field_begin_at[suffix_at] += 1;
++    }
+ 
+     // FIELD_END 수: field_ranges에서 end가 텍스트 범위 내인 것
+     let mut field_end_at: Vec<usize> = vec![0; text_len + 1];
+diff --git a/tests/cases/wenote_clickhere_outside_start_roundtrip.rs b/tests/cases/wenote_clickhere_outside_start_roundtrip.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/cases/wenote_clickhere_outside_start_roundtrip.rs
+@@ -0,0 +1,435 @@
++//! Inactive click-here prefix insertion must preserve saved field membership.
++//! Inputs use public APIs plus small explicit HWPX control-order variations;
++//! no user document or source fixture is modified.
++
++use rhwp::document_core::DocumentCore;
++use serde_json::Value;
++
++fn blank() -> DocumentCore {
++    let mut core = DocumentCore::new_empty();
++    core.create_blank_document_native().unwrap();
++    core
++}
++
++fn field_state(core: &DocumentCore) -> Value {
++    serde_json::from_str(&core.get_field_list_json()).unwrap()
++}
++
++fn assert_saved_fields(core: &DocumentCore, expected: &str) {
++    let before = field_state(core);
++    assert_eq!(before[0]["value"], expected, "live field value");
++    for hwpx in [false, true] {
++        let bytes = if hwpx {
++            core.export_hwpx_native().unwrap()
++        } else {
++            core.export_hwp_native().unwrap()
++        };
++        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
++        assert_eq!(
++            field_state(&reopened),
++            before,
++            "saved field identity/range/value: hwpx={hwpx}"
++        );
++    }
++}
++
++fn body(prefix: &str) -> DocumentCore {
++    let mut core = blank();
++    core.insert_text_native(0, 0, 0, &format!("{prefix}tail"))
++        .unwrap();
++    core.insert_click_here_field_at(0, 0, prefix.chars().count(), "guide", "", "AUDIT", true)
++        .unwrap();
++    core.set_field_value_by_name("AUDIT", "FIELD").unwrap();
++    core.clear_active_field();
++    DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
++}
++
++#[test]
++fn inactive_body_prefix_roundtrips_without_becoming_field_text() {
++    for prefix in ["", "before "] {
++        for inserted in ["XYZ", "가😀나"] {
++            let mut core = body(prefix);
++            let at = prefix.chars().count();
++            core.insert_text_native(0, 0, at, inserted).unwrap();
++            assert_saved_fields(&core, "FIELD");
++            let fields = field_state(&core);
++            assert_eq!(fields[0]["startCharIdx"], at + inserted.chars().count());
++        }
++    }
++}
++
++#[test]
++fn local_prefix_and_following_normal_input_preserve_the_saved_start() {
++    let mut core = body("");
++    core.replace_body_text_local_native(0, 0, 0, 0, "XY")
++        .unwrap();
++    core.clear_active_field();
++    core.insert_text_native(0, 0, 2, "Z").unwrap();
++    assert_saved_fields(&core, "FIELD");
++    assert_eq!(field_state(&core)[0]["startCharIdx"], 3);
++}
++
++#[test]
++fn active_start_inside_and_end_keep_their_existing_membership() {
++    for (at, active, expected) in [
++        (0, true, "XFIELD"),
++        (2, false, "FIXELD"),
++        (5, true, "FIELDX"),
++        (5, false, "FIELD"),
++    ] {
++        let mut core = body("");
++        if active {
++            assert!(core.set_active_field(0, 0, at));
++        }
++        core.insert_text_native(0, 0, at, "X").unwrap();
++        assert_saved_fields(&core, expected);
++    }
++}
++
++fn cell_field(nested: bool) -> (DocumentCore, usize, Vec<(usize, usize, usize)>) {
++    use rhwp::model::control::Control;
++    let mut core = blank();
++    let outer: Value =
++        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 2).unwrap()).unwrap();
++    let host = outer["paraIdx"].as_u64().unwrap() as usize;
++    let outer_control = core.document().sections[0].paragraphs[host]
++        .controls
++        .iter()
++        .position(|control| matches!(control, Control::Table(_)))
++        .unwrap();
++    let path = if nested {
++        let source_para = core.document().sections[0].paragraphs.len() - 1;
++        let source: Value =
++            serde_json::from_str(&core.create_table_native(0, source_para, 0, 1, 2).unwrap())
++                .unwrap();
++        let source_host = source["paraIdx"].as_u64().unwrap() as usize;
++        let source_control = core.document().sections[0].paragraphs[source_host]
++            .controls
++            .iter()
++            .position(|control| matches!(control, Control::Table(_)))
++            .unwrap();
++        core.copy_control_native(0, source_host, &[], source_control)
++            .unwrap();
++        core.paste_internal_in_cell_native(0, host, outer_control, 0, 0, 0)
++            .unwrap();
++        vec![(outer_control, 0, 0), (0, 0, 0)]
++    } else {
++        vec![(outer_control, 0, 0)]
++    };
++    core.insert_text_in_cell_by_path(0, host, &path, 0, "tail")
++        .unwrap();
++    core.insert_click_here_field_at_by_path(0, host, &path, 0, "guide", "", "AUDIT", true)
++        .unwrap();
++    core.set_field_value_by_name("AUDIT", "FIELD").unwrap();
++    core.clear_active_field();
++    (
++        DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap(),
++        host,
++        path,
++    )
++}
++
++#[test]
++fn flat_and_nested_cell_prefixes_roundtrip_outside() {
++    for nested in [false, true] {
++        let (mut core, host, path) = cell_field(nested);
++        if nested {
++            core.insert_text_in_cell_by_path(0, host, &path, 0, "가😀나")
++                .unwrap();
++        } else {
++            core.insert_text_in_cell_native(0, host, path[0].0, 0, 0, 0, "가😀나")
++                .unwrap();
++        }
++        assert_saved_fields(&core, "FIELD");
++        assert_eq!(field_state(&core)[0]["startCharIdx"], 3);
++    }
++}
++
++#[test]
++fn empty_clickhere_still_accepts_its_first_input() {
++    let mut core = blank();
++    core.insert_click_here_field_at(0, 0, 0, "guide", "", "AUDIT", true)
++        .unwrap();
++    core.clear_active_field();
++    core.insert_text_native(0, 0, 0, "FIRST").unwrap();
++    assert_saved_fields(&core, "FIRST");
++}
++
++fn rewrite_section(core: &DocumentCore, edit: impl FnOnce(String) -> String) -> DocumentCore {
++    use std::io::{Cursor, Read, Write};
++    let mut input = zip::ZipArchive::new(Cursor::new(core.export_hwpx_native().unwrap())).unwrap();
++    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
++    let mut edit = Some(edit);
++    for i in 0..input.len() {
++        let mut entry = input.by_index(i).unwrap();
++        let mut bytes = Vec::new();
++        entry.read_to_end(&mut bytes).unwrap();
++        if entry.name() == "Contents/section0.xml" {
++            bytes = edit.take().unwrap()(String::from_utf8(bytes).unwrap()).into_bytes();
++        }
++        output
++            .start_file(
++                entry.name(),
++                zip::write::SimpleFileOptions::default().compression_method(entry.compression()),
++            )
++            .unwrap();
++        output.write_all(&bytes).unwrap();
++    }
++    assert!(edit.is_none());
++    DocumentCore::from_bytes(&output.finish().unwrap().into_inner()).unwrap()
++}
++
++fn assert_all_saved(core: &DocumentCore) {
++    let before = field_state(core);
++    for hwpx in [false, true] {
++        let bytes = if hwpx {
++            core.export_hwpx_native().unwrap()
++        } else {
++            core.export_hwp_native().unwrap()
++        };
++        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
++        assert_eq!(
++            field_state(&reopened),
++            before,
++            "field membership/ranges after saved reopen: hwpx={hwpx}"
++        );
++        let original = &core.document().sections[0].paragraphs[0];
++        let loaded = &reopened.document().sections[0].paragraphs[0];
++        assert_eq!(loaded.text, original.text);
++        assert_eq!(loaded.char_offsets, original.char_offsets);
++        assert_eq!(loaded.char_count, original.char_count);
++        assert_eq!(loaded.controls.len(), original.controls.len());
++    }
++}
++
++#[test]
++fn leading_control_inside_field_moves_with_its_begin() {
++    use rhwp::model::control::Control;
++    let mut core = rewrite_section(&body(""), |xml| {
++        let marker = "</hp:fieldBegin></hp:ctrl>";
++        assert_eq!(xml.matches(marker).count(), 1);
++        xml.replacen(
++            marker,
++            &format!("{marker}<hp:ctrl><hp:bookmark name=\"inside\"/></hp:ctrl>"),
++            1,
++        )
++    });
++    let before = core.document().sections[0].paragraphs[0].clone();
++    let bookmark_index = before
++        .controls
++        .iter()
++        .position(|c| matches!(c, Control::Bookmark(_)))
++        .unwrap();
++    assert_eq!(before.control_text_positions()[bookmark_index], 0);
++    assert!(before.field_ranges[0].inner_slot_count > 0);
++    core.insert_text_native(0, 0, 0, "XYZ").unwrap();
++    let after = &core.document().sections[0].paragraphs[0];
++    assert_eq!(after.control_text_positions()[bookmark_index], 3);
++    assert_eq!(
++        &after.char_offsets[..3],
++        &[16, 17, 18],
++        "SecPr and ColPr stay before prefix text"
++    );
++    assert_eq!(after.char_offsets[3], before.char_offsets[0] + 3);
++    assert_all_saved(&core);
++    assert_saved_fields(&core, "FIELD");
++}
++
++fn nested_fields() -> DocumentCore {
++    rewrite_section(&body(""), |xml| {
++        let start = xml.find("<hp:ctrl><hp:fieldBegin").unwrap();
++        let end_marker = "</hp:fieldBegin></hp:ctrl>";
++        let end = start + xml[start..].find(end_marker).unwrap() + end_marker.len();
++        let inner = xml[start..end]
++            .replace("id=\"1\"", "id=\"9001\"")
++            .replace("AUDIT", "INNER");
++        let with_inner = format!("{}{}{}", &xml[..end], inner, &xml[end..]);
++        with_inner.replacen("<hp:ctrl><hp:fieldEnd beginIDRef=\"1\"/></hp:ctrl>", "<hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl><hp:ctrl><hp:fieldEnd beginIDRef=\"1\"/></hp:ctrl>", 1)
++    })
++}
++
++#[test]
++fn same_start_nested_begins_move_together_outside() {
++    let mut core = nested_fields();
++    assert_eq!(field_state(&core).as_array().unwrap().len(), 2);
++    core.clear_active_field();
++    core.insert_text_native(0, 0, 0, "XYZ").unwrap();
++    for field in field_state(&core).as_array().unwrap() {
++        assert_eq!(field["value"], "FIELD");
++        assert_eq!(field["startCharIdx"], 3);
++    }
++    assert_all_saved(&core);
++}
++
++#[test]
++fn active_outer_begin_can_stay_while_inner_begin_moves() {
++    let mut core = nested_short_inner();
++    assert!(core.set_active_field(0, 0, 4));
++    let selected: Value = serde_json::from_str(&core.get_field_info_at(0, 0, 4)).unwrap();
++    assert_eq!(selected["fieldId"], 1, "the outer field is actually active");
++    core.insert_text_native(0, 0, 0, "XYZ").unwrap();
++    assert_eq!(field_named(&core, "AUDIT")["startCharIdx"], 0);
++    assert_eq!(field_named(&core, "AUDIT")["value"], "XYZFIELD");
++    assert_eq!(field_named(&core, "INNER")["startCharIdx"], 3);
++    assert_eq!(field_named(&core, "INNER")["value"], "FI");
++    assert_all_saved(&core);
++}
++
++#[test]
++fn empty_field_end_in_leading_gap_is_not_counted_as_a_control() {
++    let mut core = rewrite_section(&body(""), |xml| {
++        let start = xml.find("<hp:ctrl><hp:fieldBegin").unwrap();
++        let marker = "</hp:fieldBegin></hp:ctrl>";
++        let end = start + xml[start..].find(marker).unwrap() + marker.len();
++        let empty = xml[start..end]
++            .replace("id=\"1\"", "id=\"9001\"")
++            .replace("AUDIT", "EMPTY");
++        format!(
++            "{}{}<hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl>{}",
++            &xml[..start],
++            empty,
++            &xml[start..]
++        )
++    });
++    assert_eq!(field_state(&core).as_array().unwrap().len(), 2);
++    core.clear_active_field();
++    core.insert_text_native(0, 0, 0, "XYZ").unwrap();
++    let fields = field_state(&core);
++    assert_eq!(fields[0]["value"], "XYZ");
++    assert_eq!(fields[1]["value"], "FIELD");
++    assert_eq!(fields[1]["startCharIdx"], 3);
++    assert_all_saved(&core);
++}
++
++#[test]
++fn first_field_char_shape_and_trailing_empty_field_survive_prefix_insertion() {
++    let mut core = body("");
++    core.apply_char_format_native(0, 0, 0, 5, r#"{"bold":true}"#)
++        .unwrap();
++    let end = core.document().sections[0].paragraphs[0]
++        .text
++        .chars()
++        .count();
++    core.insert_click_here_field_at(0, 0, end, "guide", "", "TRAILING", true)
++        .unwrap();
++    core.clear_active_field();
++    core.insert_text_native(0, 0, 0, "XYZ").unwrap();
++    let before = (0..8)
++        .map(|at| {
++            let props: Value =
++                serde_json::from_str(&core.get_char_properties_at_native(0, 0, at).unwrap())
++                    .unwrap();
++            props["bold"].clone()
++        })
++        .collect::<Vec<_>>();
++    assert!(
++        before.iter().any(|value| value == true),
++        "the style control must contain bold field text"
++    );
++    assert_all_saved(&core);
++    for hwpx in [false, true] {
++        let bytes = if hwpx {
++            core.export_hwpx_native().unwrap()
++        } else {
++            core.export_hwp_native().unwrap()
++        };
++        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
++        let after = (0..8)
++            .map(|at| {
++                let props: Value = serde_json::from_str(
++                    &reopened.get_char_properties_at_native(0, 0, at).unwrap(),
++                )
++                .unwrap();
++                props["bold"].clone()
++            })
++            .collect::<Vec<_>>();
++        assert_eq!(after, before);
++    }
++}
++
++fn field_named(core: &DocumentCore, name: &str) -> Value {
++    field_state(core)
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|field| field["name"] == name)
++        .unwrap()
++        .clone()
++}
++
++fn nested_short_inner() -> DocumentCore {
++    rewrite_section(&nested_fields(), |xml| {
++        let end = "<hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl>";
++        assert_eq!(xml.matches(end).count(), 1);
++        assert_eq!(xml.matches("<hp:t>FIELD</hp:t>").count(), 1);
++        xml.replacen(end, "", 1).replacen(
++            "<hp:t>FIELD</hp:t>",
++            &format!("<hp:t>FI</hp:t>{end}<hp:t>ELD</hp:t>"),
++            1,
++        )
++    })
++}
++
++#[test]
++fn active_inner_keeps_both_ancestor_boundaries_inside() {
++    for at in [0, 5] {
++        let mut core = nested_fields();
++        assert!(core.set_active_field(0, 0, at));
++        let selected: Value = serde_json::from_str(&core.get_field_info_at(0, 0, at)).unwrap();
++        assert_eq!(
++            selected["fieldId"], 9001,
++            "the inner field is actually active"
++        );
++        core.insert_text_native(0, 0, at, "XYZ").unwrap();
++        for field in field_state(&core).as_array().unwrap() {
++            assert_eq!(field["startCharIdx"], 0);
++            assert_eq!(field["endCharIdx"], 8);
++            assert_eq!(
++                field["value"],
++                if at == 0 { "XYZFIELD" } else { "FIELDXYZ" }
++            );
++        }
++        assert_all_saved(&core);
++    }
++}
++
++fn sibling_fields() -> DocumentCore {
++    rewrite_section(&body(""), |xml| {
++        let start = xml.find("<hp:ctrl><hp:fieldBegin").unwrap();
++        let end_marker = "</hp:fieldBegin></hp:ctrl>";
++        let end = start + xml[start..].find(end_marker).unwrap() + end_marker.len();
++        let begin = xml[start..end]
++            .replace("id=\"1\"", "id=\"9001\"")
++            .replace("AUDIT", "SECOND");
++        let outer_end = "<hp:ctrl><hp:fieldEnd beginIDRef=\"1\"/></hp:ctrl>";
++        xml.replacen(outer_end, &format!("{outer_end}{begin}<hp:t>SECOND</hp:t><hp:ctrl><hp:fieldEnd beginIDRef=\"9001\"/></hp:ctrl>"), 1)
++    })
++}
++
++#[test]
++fn adjacent_sibling_fields_are_not_treated_as_active_ancestors() {
++    for active_second in [false, true] {
++        let mut core = sibling_fields();
++        let at = if active_second { 6 } else { 0 };
++        assert!(core.set_active_field(0, 0, at));
++        core.insert_text_native(0, 0, 5, "XYZ").unwrap();
++        assert_eq!(
++            field_named(&core, "AUDIT")["value"],
++            if active_second { "FIELD" } else { "FIELDXYZ" }
++        );
++        assert_eq!(
++            field_named(&core, "SECOND")["value"],
++            if active_second { "XYZSECOND" } else { "SECOND" }
++        );
++        assert_all_saved(&core);
++    }
++}
++
++#[test]
++fn replacement_at_an_inactive_start_keeps_the_remaining_field_text() {
++    let mut core = body("");
++    core.replace_body_text_local_native(0, 0, 0, 1, "XYZ")
++        .unwrap();
++    assert_saved_fields(&core, "IELD");
++    assert_eq!(field_state(&core)[0]["startCharIdx"], 3);
++}

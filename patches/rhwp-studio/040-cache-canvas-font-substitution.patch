@@ -1,0 +1,109 @@
+diff --git a/rhwp-studio/src/core/font-substitution.ts b/rhwp-studio/src/core/font-substitution.ts
+index f2fe588..9d9e019 100644
+--- a/rhwp-studio/src/core/font-substitution.ts
++++ b/rhwp-studio/src/core/font-substitution.ts
+@@ -11,7 +11,7 @@
+  */
+ 
+ import { getDetectedOSFonts, REGISTERED_FONTS } from './font-loader.ts';
+-import { resolveLocalFont } from './local-fonts.ts';
++import { getLocalFontLookupVersion, resolveLocalFont } from './local-fonts.ts';
+ 
+ import {
+   FONT_RULE_DISPLAY_CHAIN_POLICY_IDS,
+@@ -70,6 +70,15 @@ const GOVERNMENT_SUCCESSORS_BY_SOURCE = new Map(
+ );
+ 
+ let documentFontSubstitutions = new Map<string, string[]>();
++let documentFontSubstitutionsVersion = 0;
++
++/**
++ * [wedocs] 표시용 글꼴 후보 계산이 기대는 상태의 열쇠. 문서 substFont·감지된 OS 글꼴·로컬 글꼴 목록 중
++ * 하나라도 바뀌면 달라진다. Canvas font 치환 결과를 캐시할 때 이 열쇠가 바뀌면 캐시를 비운다.
++ */
++export function fontDisplayStateKey(): string {
++  return `${documentFontSubstitutionsVersion}|${getDetectedOSFonts().size}|${getLocalFontLookupVersion()}`;
++}
+ 
+ function normalizedFamilyKey(fontName: string): string {
+   return fontName.normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('en-US');
+@@ -97,6 +106,7 @@ export function setDocumentFontSubstitutions(
+     next.set(key, families);
+   }
+   documentFontSubstitutions = next;
++  documentFontSubstitutionsVersion += 1;
+ }
+ 
+ function confirmedFontName(
+diff --git a/rhwp-studio/src/core/local-fonts.ts b/rhwp-studio/src/core/local-fonts.ts
+index db80799..b32b16d 100644
+--- a/rhwp-studio/src/core/local-fonts.ts
++++ b/rhwp-studio/src/core/local-fonts.ts
+@@ -137,6 +137,9 @@ const HANGUL_RE = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7A3]/;
+ let cachedSnapshot: LocalFontSnapshot | null = null;
+ let cachedFontRecords: LocalFontRecord[] = [];
+ let cachedFontLookup: LocalFontLookup = emptyLocalFontLookup();
++// [wedocs] 로컬 글꼴 목록이 바뀔 때마다 올려, Canvas font 치환 결과 캐시를 비우게 한다.
++let localFontLookupVersion = 0;
++export function getLocalFontLookupVersion(): number { return localFontLookupVersion; }
+ let storageLoaded = false;
+ let lastStorageError: string | null = null;
+ /** 동시에 들어온 CanvasKit SFNT 바이트 조회만 합치는 in-flight cache. */
+@@ -510,6 +513,7 @@ function cacheLocalFontSnapshot(snapshot: LocalFontSnapshot | null): void {
+   cachedSnapshot = snapshot;
+   cachedFontRecords = snapshotRecords(snapshot);
+   cachedFontLookup = buildLocalFontLookup(cachedFontRecords);
++  localFontLookupVersion += 1;
+ }
+ 
+ async function collectLocalFontRecords(fontDataList: readonly FontData[]): Promise<LocalFontRecord[]> {
+diff --git a/rhwp-studio/src/core/wasm-bridge.ts b/rhwp-studio/src/core/wasm-bridge.ts
+index dd8de7c..196672c 100644
+--- a/rhwp-studio/src/core/wasm-bridge.ts
++++ b/rhwp-studio/src/core/wasm-bridge.ts
+@@ -213,6 +213,7 @@ export interface DeferredPaginationResult {
+ }
+ 
+ import {
++  fontDisplayStateKey,
+   fontFamilyCandidatesForDisplay,
+   formatCssFontFamilyList,
+   parseCssFontFamilyList,
+@@ -275,6 +276,28 @@ function substituteCssFontFamily(cssFont: string): string {
+   return prefix + formatCssFontFamilyList(merged);
+ }
+ 
++// [wedocs] 엔진은 글자 덩이를 그릴 때마다 ctx.font를 넣는다. 위 치환은 긴 후보 체인을 만들고 이름마다
++// toLocaleLowerCase('en-US')를 부르므로, 실제 계약서에서 한 타마다 약 17ms를 이 setter에서 썼다(2026-11-23 측정).
++// 같은 입력은 같은 결과이므로 글꼴 상태 열쇠(fontDisplayStateKey)가 그대로인 동안 결과를 재사용한다.
++const substitutedCanvasFonts = new Map<string, string>();
++let substitutedCanvasFontsKey = '';
++const SUBSTITUTED_CANVAS_FONTS_MAX = 4096;
++
++function cachedSubstituteCssFontFamily(cssFont: string): string {
++  const stateKey = fontDisplayStateKey();
++  if (stateKey !== substitutedCanvasFontsKey) {
++    substitutedCanvasFonts.clear();
++    substitutedCanvasFontsKey = stateKey;
++  }
++  let result = substitutedCanvasFonts.get(cssFont);
++  if (result === undefined) {
++    result = substituteCssFontFamily(cssFont);
++    if (substitutedCanvasFonts.size >= SUBSTITUTED_CANVAS_FONTS_MAX) substitutedCanvasFonts.clear();
++    substitutedCanvasFonts.set(cssFont, result);
++  }
++  return result;
++}
++
+ let canvasFontSubstitutionInstalled = false;
+ 
+ function installCanvasFontSubstitution(): void {
+@@ -293,7 +316,7 @@ function installCanvasFontSubstitution(): void {
+       return descriptor.get!.call(this);
+     },
+     set(value: string) {
+-      descriptor.set!.call(this, scopedHostCanvasFont(String(value)) ?? substituteCssFontFamily(String(value)));
++      descriptor.set!.call(this, scopedHostCanvasFont(String(value)) ?? cachedSubstituteCssFontFamily(String(value)));
+     },
+   });
+   canvasFontSubstitutionInstalled = true;

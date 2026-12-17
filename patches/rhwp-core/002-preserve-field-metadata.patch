@@ -1,0 +1,719 @@
+diff --git a/src/model/control.rs b/src/model/control.rs
+index 67000c0..0633b2f 100644
+--- a/src/model/control.rs
++++ b/src/model/control.rs
+@@ -828,6 +828,23 @@ mod parameter_list_codec_tests {
+     }
+ }
+ 
++/// HWPX 전용 필드 metadata. 드문 부가 값을 묶어 모든 Control의 inline 크기가
++/// 커지지 않게 하며, 각 Option은 부재와 빈 값의 존재를 구별한다.
++#[derive(Debug, Clone, Default, serde::Serialize)]
++pub struct HwpxFieldMetadata {
++    /// fieldBegin의 zorder 원문. xs:integer에는 고정 비트폭과 기본값이 없으므로
++    /// 음수·큰 정수·부호/선행 0을 정수 변환 없이 보존한다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub z_order: Option<String>,
++    /// 한컴 HWPX가 쓰는 부가 metaTag 속성. 정식 child와 별개다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub meta_tag_attribute: Option<String>,
++    /// 정식 hp:metaTag child의 텍스트(Core MetaTagType: mixed text).
++    /// XML 원문이나 namespace 이름은 저장하지 않는다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub meta_tag_text: Option<String>,
++}
++
+ /// 필드 컨트롤
+ #[derive(Debug, Clone, Default, serde::Serialize)]
+ pub struct Field {
+@@ -854,6 +871,10 @@ pub struct Field {
+     /// `id`(=field_id, 문서 내 고유)와 별개 값이며 실물 파일에서 서로 다를 수 있다(#1512).
+     /// `None` 이면 fieldid 속성 자체가 없었거나 파서가 값을 못 읽은 경우 — 방출 생략.
+     pub instance_id: Option<u32>,
++    /// HWPX fieldBegin의 부가 metadata. 기존 이름·id·속성 비트의 권위와 별개다.
++    /// HWP5에는 검증된 대응 슬롯이 없어 그 포맷으로 저장할 때 손실을 알린다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub hwpx_metadata: Option<Box<HwpxFieldMetadata>>,
+     /// CTRL_DATA에서 읽은 필드 이름 (누름틀 고치기에서 설정)
+     pub ctrl_data_name: Option<String>,
+     /// 메모 인덱스 (hwplib: memoIndex)
+@@ -877,7 +898,9 @@ pub struct Field {
+     /// 는 그 계약이 성립하지 않는 경로(HWPX 파싱 직후, 또는 API 로 새로 만든 필드)에서도
+     /// `Command` 외 나머지 named param 을 의미 있게 들고 있기 위한 근거 데이터다. 파서는
+     /// 두 필드를 같은 파스 1회에서 함께 채운다.
+-    pub raw_parameters_xml: Option<String>,
++    /// 적재 뒤에는 수정하지 않는 캐시이므로 capacity 없는 Box<str>로 보관한다.
++    /// metadata pointer를 추가해도 Field/Control의 기존 inline 크기를 유지한다.
++    pub raw_parameters_xml: Option<Box<str>>,
+     /// `<hp:parameters>` 트리의 파싱된(named) 표현 (#4396). 스펙(`ParameterList`)이 규정한
+     /// 5종 그대로 보존 — 의미 해석 없이 이름·타입·값만 옮긴다.
+     ///
+@@ -914,6 +937,18 @@ pub struct Field {
+ }
+ 
+ impl Field {
++    pub fn hwpx_z_order(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.z_order.as_deref()
++    }
++
++    pub fn hwpx_meta_tag_attribute(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.meta_tag_attribute.as_deref()
++    }
++
++    pub fn hwpx_meta_tag_text(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.meta_tag_text.as_deref()
++    }
++
+     /// 누름틀(ClickHere) command에서 안내문(Direction) 텍스트를 추출한다.
+     ///
+     /// command 형식: "Clickhere:set:{len}:Direction:wstring:{n}:{text} HelpState:..."
+diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
+index 676aff8..1137efb 100644
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -5456,6 +5456,15 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
+                 }
+             }
+             b"name" => field_name = Some(attr_str(&attr)),
++            b"zorder" => {
++                f.hwpx_metadata.get_or_insert_with(Default::default).z_order =
++                    Some(attr_str(&attr));
++            }
++            b"metaTag" => {
++                f.hwpx_metadata
++                    .get_or_insert_with(Default::default)
++                    .meta_tag_attribute = Some(attr_str(&attr));
++            }
+             // [Task #852 Stage 2.5] HWP5 직렬화에 필요한 필드 메타
+             b"id" => {
+                 if let Ok(v) = attr_str(&attr).parse::<u32>() {
+@@ -6109,6 +6118,13 @@ fn parse_ctrl_field_begin(
+                 let local = local_name(cname.as_ref());
+                 if local == b"parameters" {
+                     parse_field_parameters(ce, reader, &mut f)?;
++                } else if local == b"metaTag" {
++                    if f.hwpx_meta_tag_text().is_some() {
++                        return Err(HwpxError::XmlError("fieldBegin: metaTag child 중복".into()));
++                    }
++                    f.hwpx_metadata
++                        .get_or_insert_with(Default::default)
++                        .meta_tag_text = Some(parse_field_meta_tag(reader)?);
+                 } else if local == b"subList" && f.field_type == FieldType::Memo {
+                     for attr in ce.attributes().flatten() {
+                         if attr.key.as_ref().as_bytes() == b"textDirection" {
+@@ -6124,6 +6140,14 @@ fn parse_ctrl_field_begin(
+                     skip_element(reader, &tag)?;
+                 }
+             }
++            Ok(Event::Empty(ref ce)) if local_name(ce.name().as_ref()) == b"metaTag" => {
++                if f.hwpx_meta_tag_text().is_some() {
++                    return Err(HwpxError::XmlError("fieldBegin: metaTag child 중복".into()));
++                }
++                f.hwpx_metadata
++                    .get_or_insert_with(Default::default)
++                    .meta_tag_text = Some(String::new());
++            }
+             Ok(Event::End(ref ee)) => {
+                 let eename = ee.name();
+                 if local_name(eename.as_ref()) == b"fieldBegin" {
+@@ -6139,6 +6163,38 @@ fn parse_ctrl_field_begin(
+     Ok(Control::Field(f))
+ }
+ 
++/// Core MetaTagType은 텍스트만 허용한다. entity·CDATA·공백은 같은 의미 값으로
++/// 보존하고 지원하지 않는 중첩 payload는 조용히 버리지 않는다.
++fn parse_field_meta_tag(reader: &mut Reader<&[u8]>) -> Result<String, HwpxError> {
++    let mut value = String::new();
++    let mut buf = Vec::new();
++    loop {
++        match reader.read_event_into(&mut buf) {
++            Ok(Event::Text(ref text)) => value.push_str(text.as_ref()),
++            Ok(Event::CData(ref text)) => value.push_str(text.as_ref()),
++            Ok(Event::GeneralRef(ref reference)) => {
++                value.push_str(&decode_xml_general_ref(reference))
++            }
++            Ok(Event::End(ref end)) if local_name(end.name().as_ref()) == b"metaTag" => {
++                return Ok(value)
++            }
++            Ok(Event::Start(_)) | Ok(Event::Empty(_)) => {
++                return Err(HwpxError::XmlError(
++                    "fieldBegin metaTag: 중첩 요소는 지원하지 않음".into(),
++                ))
++            }
++            Ok(Event::Eof) => {
++                return Err(HwpxError::XmlError(
++                    "fieldBegin metaTag: 닫는 태그 없음".into(),
++                ))
++            }
++            Err(error) => return Err(HwpxError::XmlError(format!("fieldBegin metaTag: {error}"))),
++            _ => {}
++        }
++        buf.clear();
++    }
++}
++
+ /// `<parameters>` 내부에서 Command 문자열 파라미터를 추출한다.
+ /// XML 텍스트/속성값 이스케이프 (#1391 parameters verbatim 재조립용).
+ fn escape_xml_text(s: &str) -> String {
+@@ -6484,7 +6540,7 @@ fn parse_field_parameters(
+         }
+         buf.clear();
+     }
+-    field.raw_parameters_xml = Some(raw);
++    field.raw_parameters_xml = Some(raw.into_boxed_str());
+     Ok(())
+ }
+ 
+diff --git a/src/serializer/hwpx/field.rs b/src/serializer/hwpx/field.rs
+index f3fd6cf..3fef3e1 100644
+--- a/src/serializer/hwpx/field.rs
++++ b/src/serializer/hwpx/field.rs
+@@ -11,6 +11,7 @@
+ 
+ use std::io::Write;
+ 
++use quick_xml::events::{BytesStart, BytesText, Event};
+ use quick_xml::Writer;
+ 
+ use crate::model::control::{Bookmark, Field, FieldType, Hyperlink};
+@@ -41,25 +42,26 @@ pub fn field_begin_open_tag(field: &Field) -> String {
+     let name = xml_escape_attr(field.ctrl_data_name.as_deref().unwrap_or(""));
+     // [#task-m100] 원본 `fieldid` 속성 보존 — id 와 별개 값일 수 있어(#1512) 생략하면
+     // 왕복 시 영구 손실된다. 없으면(None) 속성 자체를 생략(#1391 자기닫힘 태그 호환).
+-    match field.instance_id {
+-        Some(fieldid) => format!(
+-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}" fieldid="{}""#,
+-            id_str,
+-            ft,
+-            name,
+-            bool01(field.is_editable_in_form()),
+-            bool01(field.is_dirty()),
+-            fieldid,
+-        ),
+-        None => format!(
+-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}""#,
+-            id_str,
+-            ft,
+-            name,
+-            bool01(field.is_editable_in_form()),
+-            bool01(field.is_dirty()),
+-        ),
++    let mut out = format!(
++        r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}""#,
++        id_str,
++        xml_escape_attr(ft),
++        name,
++        bool01(field.is_editable_in_form()),
++        bool01(field.is_dirty()),
++    );
++    if let Some(fieldid) = field.instance_id {
++        out.push_str(&format!(r#" fieldid="{fieldid}""#));
++    }
++    for (name, value) in [
++        ("zorder", field.hwpx_z_order()),
++        ("metaTag", field.hwpx_meta_tag_attribute()),
++    ] {
++        if let Some(value) = value {
++            out.push_str(&format!(r#" {name}="{}""#, xml_escape_attr(value)));
++        }
+     }
++    out
+ }
+ 
+ fn xml_escape_attr(s: &str) -> String {
+@@ -70,41 +72,36 @@ fn xml_escape_attr(s: &str) -> String {
+         .replace('<', "&lt;")
+         .replace('>', "&gt;")
+         .replace('"', "&quot;")
++        .replace('\t', "&#9;")
++        .replace('\n', "&#10;")
++        .replace('\r', "&#13;")
++}
++
++/// parameters·subList 뒤에 놓는 정식 metaTag child. 빈 요소의 존재도 보존한다.
++pub fn field_meta_tag_xml(field: &Field) -> Option<String> {
++    field
++        .hwpx_meta_tag_text()
++        .map(|value| format!("<hp:metaTag>{}</hp:metaTag>", xml_escape_attr(value)))
+ }
+ 
+-/// `<hp:fieldBegin>` — 필드 시작 마커 (자식 없는 경우 자기닫힘).
++/// `<hp:fieldBegin>` — 필드 시작 마커. metaTag child가 없으면 자기닫힘이다.
+ ///
+ /// HWPX 필드는 텍스트 흐름 안에서 `<hp:fieldBegin>` ~ 텍스트 ~ `<hp:fieldEnd>` 쌍으로 표현된다.
+ pub fn write_field_begin<W: Write>(w: &mut Writer<W>, field: &Field) -> Result<(), SerializeError> {
+-    let id_str = field.field_id.to_string();
+-    let ft = field_type_attr(field);
+-    let fieldid_str = field.instance_id.map(|v| v.to_string());
+-    let editable_str = bool01(field.is_editable_in_form());
+-    let dirty_str = bool01(field.is_dirty());
+-    match &fieldid_str {
+-        Some(fieldid_str) => empty_tag(
+-            w,
+-            "hp:fieldBegin",
+-            &[
+-                ("id", &id_str),
+-                ("type", ft),
+-                ("name", field.ctrl_data_name.as_deref().unwrap_or("")),
+-                ("editable", editable_str),
+-                ("dirty", dirty_str),
+-                ("fieldid", fieldid_str),
+-            ],
+-        ),
+-        None => empty_tag(
+-            w,
+-            "hp:fieldBegin",
+-            &[
+-                ("id", &id_str),
+-                ("type", ft),
+-                ("name", field.ctrl_data_name.as_deref().unwrap_or("")),
+-                ("editable", editable_str),
+-                ("dirty", dirty_str),
+-            ],
+-        ),
++    let tag = field_begin_open_tag(field);
++    // 공통 여는 태그가 escape 권위다. from_content로 이미 escape한 값을 재사용한다.
++    let element = BytesStart::from_content(&tag[1..], "hp:fieldBegin".len());
++    if let Some(value) = field.hwpx_meta_tag_text() {
++        w.write_event(Event::Start(element))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))?;
++        start_tag(w, "hp:metaTag")?;
++        w.write_event(Event::Text(BytesText::from_escaped(xml_escape_attr(value))))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))?;
++        end_tag(w, "hp:metaTag")?;
++        end_tag(w, "hp:fieldBegin")
++    } else {
++        w.write_event(Event::Empty(element))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))
+     }
+ }
+ 
+diff --git a/src/serializer/hwpx/section.rs b/src/serializer/hwpx/section.rs
+index 8829aec..f882b93 100644
+--- a/src/serializer/hwpx/section.rs
++++ b/src/serializer/hwpx/section.rs
+@@ -2446,6 +2446,9 @@ fn render_control_slot(out: &mut String, control: &Control, ctx: &mut SerializeC
+                 out.push_str(&super::field::field_begin_open_tag(f));
+                 out.push('>');
+                 out.push_str(&memo_children);
++                if let Some(meta) = super::field::field_meta_tag_xml(f) {
++                    out.push_str(&meta);
++                }
+                 out.push_str("</hp:fieldBegin>");
+                 out.push_str("</hp:ctrl>");
+                 return;
+@@ -2454,7 +2457,8 @@ fn render_control_slot(out: &mut String, control: &Control, ctx: &mut SerializeC
+             let has_params = f.raw_parameters_xml.is_some() || generated_params.is_some();
+             let has_memo = f.field_type == crate::model::control::FieldType::Memo
+                 && !f.memo_paragraphs.is_empty();
+-            if has_params || has_memo {
++            let meta = super::field::field_meta_tag_xml(f);
++            if has_params || has_memo || meta.is_some() {
+                 // [#1391] 자식(parameters / memo subList)이 있으면 start/end 태그.
+                 out.push_str(&super::field::field_begin_open_tag(f));
+                 out.push('>');
+@@ -2483,6 +2487,9 @@ fn render_control_slot(out: &mut String, control: &Control, ctx: &mut SerializeC
+                     }
+                     out.push_str("</hp:subList>");
+                 }
++                if let Some(meta) = meta {
++                    out.push_str(&meta);
++                }
+                 out.push_str("</hp:fieldBegin>");
+             } else {
+                 match writer_to_string(|w| write_field_begin(w, f)) {
+@@ -5718,7 +5725,7 @@ mod tests {
+         f.field_type = FieldType::Memo;
+         f.field_id = 7;
+         f.raw_parameters_xml =
+-            Some(r#"<hp:parameters cnt="1" name=""><hp:stringParam name="ID">memo1</hp:stringParam></hp:parameters>"#.to_string());
++            Some(r#"<hp:parameters cnt="1" name=""><hp:stringParam name="ID">memo1</hp:stringParam></hp:parameters>"#.into());
+         let mut memo_para = Paragraph::default();
+         memo_para.text = "메모 본문".to_string();
+         f.memo_paragraphs.push(memo_para);
+diff --git a/src/serializer/control.rs b/src/serializer/control.rs
+index 4bef1ca..b61de2c 100644
+--- a/src/serializer/control.rs
++++ b/src/serializer/control.rs
+@@ -267,23 +267,37 @@ pub fn serialize_control(
+ /// [#4396] `field.parameters`(HWPX `<hp:parameters>` 트리) 중 HWP5 로 옮길 자리가 없는
+ /// 항목이 있으면 경고 문자열을 만든다. `command`(CTRL_HEADER 의 command)와
+ /// `Number`(memo_index)는 이미 HWP5 쪽 슬롯이 있으므로 손실이 아니다 — 그 둘을 뺀
+-/// 나머지가 하나라도 있으면 `Some`.
++/// 나머지 또는 대응 슬롯 없는 HWPX zorder/metaTag가 있으면 `Some`.
++/// metadata 값은 출력하지 않고 속성/요소 이름만 경고한다.
+ ///
+ /// 순수 판정 함수로 분리해 단위 테스트가 실제 stderr 를 가로채지 않고도 이 조건을
+ /// 검증할 수 있게 한다. 호출부(`serialize_control`)가 실제 경고를 `eprintln!` 한다.
+ fn field_parameter_loss_warning(field: &Field) -> Option<String> {
+-    let lost: Vec<String> = field
++    let mut lost: Vec<String> = field
+         .parameters
+         .items
+         .iter()
+         .filter(|p| !matches!(parameter_name(p), Some("Command") | Some("Number")))
+         .map(|p| parameter_name(p).unwrap_or("<이름 없음>").to_string())
+         .collect();
++    // HWPX 전용 metadata를 임의의 HWP5 슬롯으로 재해석하지 않는다.
++    for (name, present) in [
++        ("fieldBegin@zorder", field.hwpx_z_order().is_some()),
++        (
++            "fieldBegin@metaTag",
++            field.hwpx_meta_tag_attribute().is_some(),
++        ),
++        ("fieldBegin/metaTag", field.hwpx_meta_tag_text().is_some()),
++    ] {
++        if present {
++            lost.push(name.to_string());
++        }
++    }
+     if lost.is_empty() {
+         return None;
+     }
+     Some(format!(
+-        "필드({:?}) 파라미터 {}개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): {}",
++        "필드({:?}) 파라미터/메타데이터 {}개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): {}",
+         field.field_type,
+         lost.len(),
+         lost.join(", ")
+diff --git a/src/parser/control.rs b/src/parser/control.rs
+index d983b5f..bb7806a 100644
+--- a/src/parser/control.rs
++++ b/src/parser/control.rs
+@@ -127,6 +127,7 @@ fn parse_field_control(ctrl_id: u32, ctrl_data: &[u8]) -> Control {
+         field_id,
+         ctrl_id,
+         instance_id: None,
++        hwpx_metadata: None,
+         // [#4896] HWP5 는 ctrl_id 자체가 종류라 원문 문자열이 없다 — 직렬화기가
+         // `tags::OWPML_EXTRA_FIELD_TYPES` 로 ctrl_id 에서 이름을 되찾는다.
+         raw_type: None,
+diff --git a/src/document_core/queries/field_query.rs b/src/document_core/queries/field_query.rs
+index e76e10c..dea5bc4 100644
+--- a/src/document_core/queries/field_query.rs
++++ b/src/document_core/queries/field_query.rs
+@@ -1694,6 +1694,7 @@ fn collect_fields_from_paragraph(
+                                 extra_properties: 0,
+                                 ctrl_data_name: Some(fname.clone()),
+                                 instance_id: None,
++                                hwpx_metadata: None,
+                                 raw_type: None,
+                                 memo_index: 0,
+                                 memo_paragraphs: Vec::new(),
+@@ -2522,6 +2523,7 @@ fn insert_click_here_field_in_para(
+         field_id,
+         ctrl_id: tags::FIELD_CLICKHERE,
+         instance_id: None,
++        hwpx_metadata: None,
+         raw_type: None,
+         ctrl_data_name: if name.is_empty() {
+             None
+@@ -2862,6 +2864,7 @@ mod tests {
+             field_id: ctrl_id,
+             ctrl_id,
+             instance_id: None,
++            hwpx_metadata: None,
+             raw_type: None,
+             ctrl_data_name: None,
+             memo_index: 0,
+diff --git a/src/document_core/commands/paragraph_block/validation/support.rs b/src/document_core/commands/paragraph_block/validation/support.rs
+index 3003922..e7e0521 100644
+--- a/src/document_core/commands/paragraph_block/validation/support.rs
++++ b/src/document_core/commands/paragraph_block/validation/support.rs
+@@ -341,6 +341,6 @@ fn plain_hyperlink_parameters(field: &Field) -> bool {
+         && value == &field.command
+         && field
+             .raw_parameters_xml
+-            .as_ref()
+-            .is_none_or(|raw| raw == &field.parameters.render_xml("parameters"))
++            .as_deref()
++            .is_none_or(|raw| raw == field.parameters.render_xml("parameters"))
+ }
+diff --git a/tests/cases/wenote_field_metadata.rs b/tests/cases/wenote_field_metadata.rs
+new file mode 100644
+index 0000000..46da8ee
+--- /dev/null
++++ b/tests/cases/wenote_field_metadata.rs
+@@ -0,0 +1,282 @@
++//! fieldBegin의 순서·메타데이터는 본문이 아닌 저장 계약이다.
++//! 근거: ParaList XML schema.xml fieldBegin/zorder(xs:integer, 기본값 없음),
++//! Core XML schema.xml MetaTagType(mixed text). 공개 API로 두 writer 경로를 검증한다.
++use std::collections::BTreeMap;
++
++use quick_xml::events::Event;
++use quick_xml::{Reader, Writer};
++use rhwp::model::control::{Control, Field};
++use rhwp::model::document::{Document, Section};
++use rhwp::parser::hwpx::section::parse_hwpx_section;
++use rhwp::serializer::hwpx::context::SerializeContext;
++use rhwp::serializer::hwpx::field::{field_begin_open_tag, write_field_begin};
++use rhwp::serializer::hwpx::section::write_section;
++
++fn escape(value: &str) -> String {
++    value
++        .replace('&', "&amp;")
++        .replace('<', "&lt;")
++        .replace('>', "&gt;")
++        .replace('"', "&quot;")
++        .replace('\t', "&#9;")
++        .replace('\n', "&#10;")
++        .replace('\r', "&#13;")
++}
++
++fn input(attrs: &str, children: &str) -> Section {
++    let xml = format!(
++        r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:ctrl><hp:fieldBegin id="777" type="FORMULA" name="field name" editable="1" dirty="1" fieldid="555" {attrs}>{children}</hp:fieldBegin></hp:ctrl><hp:t>값</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="777" fieldid="555"/></hp:ctrl><hp:t>밖</hp:t></hp:run></hp:p></hs:sec>"#
++    );
++    parse_hwpx_section(&xml).unwrap()
++}
++
++fn first_field(section: &Section) -> &Field {
++    section.paragraphs[0]
++        .controls
++        .iter()
++        .find_map(|control| match control {
++            Control::Field(field) => Some(field),
++            _ => None,
++        })
++        .expect("field fixture")
++}
++
++fn export(section: &Section) -> String {
++    let mut doc = Document::default();
++    doc.sections.push(section.clone());
++    let mut ctx = SerializeContext::collect_from_document(&doc);
++    String::from_utf8(write_section(section, &doc, 0, &mut ctx).unwrap()).unwrap()
++}
++
++fn snapshot(xml: &str) -> (BTreeMap<String, String>, Option<String>) {
++    let mut reader = Reader::from_str(xml);
++    let mut attrs = BTreeMap::new();
++    let mut meta = None;
++    let mut in_meta = false;
++    loop {
++        match reader.read_event().unwrap() {
++            Event::Start(element) | Event::Empty(element)
++                if element.local_name().as_ref() == "fieldBegin" =>
++            {
++                for attr in element.attributes() {
++                    let attr = attr.unwrap();
++                    let key = attr.key.as_ref().to_string();
++                    let value = quick_xml::escape::unescape(attr.value.as_ref())
++                        .unwrap()
++                        .into_owned();
++                    assert!(attrs.insert(key, value).is_none(), "duplicate attribute");
++                }
++            }
++            Event::Start(element) if element.local_name().as_ref() == "metaTag" => {
++                assert!(meta.is_none(), "duplicate metaTag child");
++                meta = Some(String::new());
++                in_meta = true;
++            }
++            Event::Empty(element) if element.local_name().as_ref() == "metaTag" => {
++                assert!(meta.is_none(), "duplicate metaTag child");
++                meta = Some(String::new());
++            }
++            Event::Text(text) if in_meta => meta.as_mut().unwrap().push_str(text.as_ref()),
++            Event::CData(text) if in_meta => meta.as_mut().unwrap().push_str(text.as_ref()),
++            Event::GeneralRef(reference) if in_meta => {
++                let source = format!("&{};", reference.as_ref());
++                meta.as_mut()
++                    .unwrap()
++                    .push_str(&quick_xml::escape::unescape(&source).unwrap());
++            }
++            Event::End(element) if element.local_name().as_ref() == "metaTag" => {
++                in_meta = false;
++            }
++            Event::Eof => break,
++            _ => {}
++        }
++    }
++    assert!(!in_meta);
++    (attrs, meta)
++}
++
++#[test]
++fn field_zorder_and_attribute_metadata_keep_absence_empty_and_integer_lexical_value() {
++    let zorders = [
++        None,
++        Some("-1"),
++        Some("0"),
++        Some("+000007"),
++        Some("1234567890123456789012345678901234567890"),
++        Some("-1234567890123456789012345678901234567890"),
++        Some("\t +000007 \n"),
++    ];
++    for zorder in zorders {
++        for meta in [None, Some(""), Some("meta & <tag> \" ' 😀\t\n\r")] {
++            for parameters in [false, true] {
++                let attrs = format!(
++                    "{}{}",
++                    zorder
++                        .map(|value| format!("zorder=\"{}\" ", escape(value)))
++                        .unwrap_or_default(),
++                    meta.map(|value| format!("metaTag=\"{}\"", escape(value)))
++                        .unwrap_or_default()
++                );
++                let children = if parameters {
++                    r#"<hp:parameters cnt="1" name=""><hp:stringParam name="Direction">guide</hp:stringParam></hp:parameters>"#
++                } else {
++                    ""
++                };
++                let mut section = input(&attrs, children);
++                for _ in 0..2 {
++                    let output = export(&section);
++                    let (actual, _) = snapshot(&output);
++                    assert_eq!(actual.get("zorder").map(String::as_str), zorder);
++                    assert_eq!(actual.get("metaTag").map(String::as_str), meta);
++                    section = parse_hwpx_section(&output).unwrap();
++                    assert_eq!(section.paragraphs[0].text, "값밖");
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn parameter_cache_remains_verbatim_and_serializes_as_a_string() {
++    const PARAMETERS: &str = r#"<hp:parameters cnt="1" name=""><hp:stringParam name="Direction">guide &amp; value</hp:stringParam></hp:parameters>"#;
++    let mut section = input(r#"zorder="-1" metaTag="""#, PARAMETERS);
++    for _ in 0..2 {
++        let field = first_field(&section);
++        assert_eq!(field.raw_parameters_xml.as_deref(), Some(PARAMETERS));
++        let json = serde_json::to_value(field).unwrap();
++        assert_eq!(json["raw_parameters_xml"], PARAMETERS);
++        assert_eq!(json["hwpx_metadata"]["z_order"], "-1");
++        assert_eq!(json["hwpx_metadata"]["meta_tag_attribute"], "");
++        let output = export(&section);
++        assert!(output.contains(PARAMETERS));
++        section = parse_hwpx_section(&output).unwrap();
++    }
++}
++
++#[test]
++fn field_metatag_child_keeps_text_cdata_whitespace_and_empty_presence() {
++    for children in [
++        "",
++        "<hp:metaTag/>",
++        "<hp:metaTag></hp:metaTag>",
++        "<hp:metaTag>  text &amp; &lt;tag&gt; &#13; 😀  </hp:metaTag>",
++        "<hp:metaTag><![CDATA[  CDATA & <tag> 😀  ]]></hp:metaTag>",
++    ] {
++        for parameters in [false, true] {
++            let params = if parameters {
++                r#"<hp:parameters cnt="0" name=""/>"#
++            } else {
++                ""
++            };
++            let mut section = input("", &format!("{params}{children}"));
++            let expected = snapshot(children).1;
++            let mut direct = Writer::new(Vec::new());
++            write_field_begin(&mut direct, first_field(&section)).unwrap();
++            assert_eq!(
++                snapshot(&String::from_utf8(direct.into_inner()).unwrap()).1,
++                expected
++            );
++            for _ in 0..2 {
++                let output = export(&section);
++                assert_eq!(snapshot(&output).1, expected);
++                section = parse_hwpx_section(&output).unwrap();
++                assert_eq!(section.paragraphs[0].text, "값밖");
++            }
++        }
++    }
++}
++
++#[test]
++fn metadata_never_overrides_modeled_field_attributes_or_duplicates_namespaces() {
++    let section = input(
++        r#"zorder="-1" zorder="99" metaTag="" xmlns:m="urn:extension" m:zorder="5" m:metaTag="opaque""#,
++        "",
++    );
++    let mut field = first_field(&section).clone();
++    field.field_id = 888;
++    field.ctrl_data_name = Some("changed & \" name".into());
++    field.properties = 0;
++    for xml in [format!("{}/>", field_begin_open_tag(&field)), {
++        let mut writer = Writer::new(Vec::new());
++        write_field_begin(&mut writer, &field).unwrap();
++        String::from_utf8(writer.into_inner()).unwrap()
++    }] {
++        let attrs = snapshot(&xml).0;
++        assert_eq!(attrs["id"], "888");
++        assert_eq!(attrs["name"], "changed & \" name");
++        assert_eq!(attrs["editable"], "0");
++        assert_eq!(attrs["dirty"], "0");
++        assert_eq!(attrs["zorder"], "-1");
++        assert_eq!(attrs["metaTag"], "");
++        assert!(!attrs.keys().any(|key| key.contains(':')));
++    }
++}
++
++#[test]
++fn unknown_field_type_is_escaped_once_in_both_writers() {
++    let section = input(r#"zorder="-1" metaTag="&amp;&quot;&lt;""#, "");
++    let mut field = first_field(&section).clone();
++    field.field_type = rhwp::model::control::FieldType::Unknown;
++    field.raw_type = Some("FUTURE&\"<TYPE".into());
++    let mut writer = Writer::new(Vec::new());
++    write_field_begin(&mut writer, &field).unwrap();
++    for xml in [
++        format!("{}/>", field_begin_open_tag(&field)),
++        String::from_utf8(writer.into_inner()).unwrap(),
++    ] {
++        let attrs = snapshot(&xml).0;
++        assert_eq!(attrs["type"], "FUTURE&\"<TYPE");
++        assert_eq!(attrs["metaTag"], "&\"<");
++    }
++}
++
++#[test]
++fn unsupported_metatag_payload_is_not_silently_discarded() {
++    for children in [
++        "<hp:metaTag><hp:unknown/></hp:metaTag>",
++        "<hp:metaTag/><hp:metaTag/>",
++    ] {
++        let xml = format!(
++            r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p><hp:run><hp:ctrl><hp:fieldBegin id="777" type="FORMULA">{children}</hp:fieldBegin></hp:ctrl></hp:run></hp:p></hs:sec>"#
++        );
++        assert!(parse_hwpx_section(&xml).is_err());
++    }
++}
++
++#[test]
++fn hwp5_metadata_loss_is_reported_without_metadata_values() {
++    const CHILD: &str = "RHWP_WENOTE_FIELD_METADATA_CHILD";
++    if std::env::var_os(CHILD).is_some() {
++        let section = input(
++            r#"zorder="-1" metaTag="PRIVATE_METADATA_VALUE""#,
++            "<hp:metaTag>PRIVATE_METADATA_VALUE</hp:metaTag>",
++        );
++        let mut records = Vec::new();
++        rhwp::serializer::control::serialize_control(
++            &Control::Field(first_field(&section).clone()),
++            0,
++            None,
++            &mut records,
++        );
++        assert!(!records.is_empty());
++        return;
++    }
++    let module = module_path!()
++        .split_once("::")
++        .map_or(module_path!(), |(_, name)| name);
++    let output = std::process::Command::new(std::env::current_exe().unwrap())
++        .args([
++            "--exact",
++            &format!("{module}::hwp5_metadata_loss_is_reported_without_metadata_values"),
++            "--nocapture",
++        ])
++        .env(CHILD, "1")
++        .output()
++        .unwrap();
++    assert!(output.status.success());
++    let stderr = String::from_utf8(output.stderr).unwrap();
++    assert!(stderr.contains("[hwp5]"));
++    assert!(stderr.contains("zorder"));
++    assert!(stderr.contains("metaTag"));
++    assert!(!stderr.contains("PRIVATE_METADATA_VALUE"));
++}

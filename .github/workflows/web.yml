@@ -1,0 +1,54 @@
+name: web
+# 실제 브라우저 검사는 15분 넘게 걸려서 main push마다 돌리지 않는다. PR과 직접 실행(Actions → web → Run workflow)에서만 돈다.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "patches/rhwp-core/**"
+      - "patches/rhwp-studio/**"
+      - "scripts/rhwp-*.mjs"
+      - "scripts/ime-composition-check.mjs"
+      - "scripts/build-rhwp-core.mjs"
+      - "scripts/build-rhwp-studio.mjs"
+      - "scripts/rhwp-version.json"
+      - "web/**"
+      - "desktop/**"
+      - "tests/**"
+      - "scripts/web-*.mjs"
+      - "package*.json"
+      - "vite.web.config.js"
+      - ".github/workflows/web.yml"
+permissions:
+  contents: read
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm test
+      - run: npm run web:build
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run rhwp:table
+      - run: npm run rhwp:editing
+      - run: npm run rhwp:clipboard
+        timeout-minutes: 10
+      - run: npm run rhwp:paste-context
+        timeout-minutes: 10
+      - run: npm run web:composition
+        timeout-minutes: 10
+      - run: npm run web:smoke
+      - run: npm run print:smoke
+      - run: npm run web:check
+      - run: node scripts/web-privacy.mjs

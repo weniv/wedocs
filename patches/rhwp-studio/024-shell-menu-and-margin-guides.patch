@@ -1,0 +1,199 @@
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index 25f1f5f..e754694 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -5776,8 +5776,38 @@ export class InputHandler {
+     this.focusTextarea();
+     return true;
+   }
+ 
++  /** 고른 칸의 안 여백. 셀 블록이 없으면 현재 표 전체를 바꾼다. */
++  applyCellPadding(verticalMm: number, horizontalMm: number): boolean {
++    const ref = this.cursor.getSelectedTableRef();
++    const ctx = ref ?? this.cursor.getCellTableContext();
++    if (!ctx) return false;
++    // 현재 WASM에는 중첩 표의 셀 속성을 쓰는 API가 없다. 바깥 표를 잘못 바꾸지 않는다.
++    if ((ctx.cellPath?.length ?? 0) > 1) throw new Error('중첩 표 안쪽의 칸 여백은 아직 바꿀 수 없어요.');
++    const { sec, ppi, ci } = ctx;
++    const dims = this.wasm.getTableDimensions(sec, ppi, ci);
++    const range = this.cursor.isInCellSelectionMode() ? this.cursor.getSelectedCellRange() : null;
++    const cells = range ? selectCellIndicesInRange(dims.cellCount,
++      (index) => this.wasm.getCellInfo(sec, ppi, ci, index), range, this.cursor.getExcludedCells())
++      : Array.from({ length: dims.cellCount }, (_, index) => index);
++    if (!cells.length) return false;
++    const unit = (mm: number): number => Math.round(mm * 7200 / 25.4);
++    const props = { applyInnerMargin: true, paddingTop: unit(verticalMm), paddingBottom: unit(verticalMm),
++      paddingLeft: unit(horizontalMm), paddingRight: unit(horizontalMm) };
++    this.executeOperation({ kind: 'snapshot', operationType: 'objectProps', operation: (wasm) => {
++      wasm.runInBatch(() => {
++        for (const index of cells) {
++          const result = wasm.setCellProperties(sec, ppi, ci, index, props);
++          if (!result.ok) throw new Error('칸 안 여백을 바꾸지 못했어요.');
++        }
++      });
++      return this.cursor.getPosition();
++    } });
++    this.focusTextarea();
++    return true;
++  }
++
+   /** 서식 토글 (커맨드 시스템용) */
+   toggleFormat(prop: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'emboss' | 'engrave' | 'outline' | 'superscript' | 'subscript'): void {
+     this.applyToggleFormat(prop);
+   }
+diff --git a/rhwp-studio/src/i18n/locales/ko.ts b/rhwp-studio/src/i18n/locales/ko.ts
+index 232e24b..9cd960d 100644
+--- a/rhwp-studio/src/i18n/locales/ko.ts
++++ b/rhwp-studio/src/i18n/locales/ko.ts
+@@ -937,10 +937,10 @@ const catalog = {
+   "dialog.localFontsModal.build.label": "사용 가능",
+   "dialog.localFontsModal.build.label.x2caa28": "누락",
+   "dialog.localFontsModal.build.label.x5e6b16": "대체 글꼴 사용",
+   "dialog.localFontsModal.build.label.x65a9e1": "로컬 확인 필요",
+-  "dialog.localFontsModal.desc.text": "현재 문서에 rhwp 기본 지원 글꼴이 아닌 글꼴이 있습니다. 원본에 가깝게 표시하기 위해, 이 문서에 필요한 글꼴이 이 기기에 설치되어 있는지 확인합니다.",
+-  "dialog.localFontsModal.desc.text.x81cd42": "현재 문서에 rhwp 기본 지원 글꼴이 아닌 글꼴이 있습니다. 로컬 글꼴 목록을 확인하고, 목록에서 빠진 현재 문서 후보만 추가 확인하려면 감지를 허용해 주세요.",
++  "dialog.localFontsModal.desc.text": "현재 문서에 기본 제공 글꼴 외의 글꼴이 있습니다. 원본에 가깝게 표시하기 위해, 필요한 글꼴이 이 기기에 설치되어 있는지 확인합니다.",
++  "dialog.localFontsModal.desc.text.x81cd42": "현재 문서에 기본 제공 글꼴 외의 글꼴이 있습니다. 이 기기의 글꼴 목록을 확인하려면 글꼴 감지를 허용해 주세요.",
+   "dialog.localFontsModal.detectBtn.text": "로컬 글꼴 감지 (권장)",
+   "dialog.localFontsModal.label": "사용 가능",
+   "dialog.localFontsModal.label.x2caa28": "누락",
+   "dialog.localFontsModal.label.x5e6b16": "대체 글꼴 사용",
+@@ -1211,9 +1211,9 @@ const catalog = {
+   "dialog.pdfPrint.guidanceTitle.text": "저장 방법",
+   "dialog.pdfPrint.preferenceLabel.text": "다음부터 이 안내를 표시하지 않기",
+   "dialog.pdfPrint.showAsync.label": "PDF로 저장",
+   "dialog.pdfPrint.stateNote.text": "현재 문서의 파일명, 저장 위치와 편집 상태는 변경되지 않습니다.",
+-  "dialog.pdfPrint.summary.text": "rhwp는 브라우저의 인쇄 기능을 사용해 검색 가능한 PDF를 만듭니다.",
++  "dialog.pdfPrint.summary.text": "인쇄 기능을 사용해 글자를 검색할 수 있는 PDF를 만들어요.",
+   "dialog.pdfPrint.title": "PDF로 저장",
+   "dialog.pictureProps.buildBasicPanel.label": "자리 차지",
+   "dialog.pictureProps.buildBasicPanel.label.x03fc93": "글 뒤로",
+   "dialog.pictureProps.buildBasicPanel.label.x24be6e": "작은 쪽",
+@@ -1929,9 +1929,9 @@ const catalog = {
+   "ui.sbZoomIn.tooltip": "확대",
+   "ui.sbZoomOut.tooltip": "축소",
+   "ui.sbZoomRange.ariaLabel": "화면 확대/축소 배율",
+   "ui.scrollContainer.ariaLabel": "문서 페이지",
+-  "ui.studioHeader.srLabel": "rhwp-studio 문서 편집기",
++  "ui.studioHeader.srLabel": "kodocs 한글 문서 편집기",
+   "ui.styleBar.fieldLabel.x76905b": "크기",
+   "ui.styleBar.fieldLabel.x7c16df": "글꼴",
+   "ui.styleBar.fieldLabel.x9c591b": "스타일",
+   "ui.styleBar.fieldLabel.xb3e0f6": "줄 간격",
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 258f837..fd730f4 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -7,8 +7,9 @@ import { installDocumentTitle } from '@/ui/document-title';
+ import type { DocumentInfo, PageInfo } from '@/core/types';
+ import { EventBus } from '@/core/event-bus';
+ import { assertRemoteDocumentBytes } from '@/core/document-signature';
+ import { CanvasView } from '@/view/canvas-view';
++import { getPageMarginGuidesShown, setPageMarginGuidesShown } from '@/view/page-margin-guides';
+ import { InputHandler } from '@/engine/input-handler';
+ import { Toolbar } from '@/ui/toolbar';
+ import { initIconToolbarScroller } from '@/ui/icon-toolbar-scroller';
+ import { initStyleToolbarOverflow } from '@/ui/style-toolbar-overflow';
+@@ -526,9 +527,9 @@ async function initialize(): Promise<void> {
+     msg.textContent = extensionViewerSettings.disableExternalWebFonts
+       ? '로컬 폰트 준비 중...'
+       : '웹폰트 로딩 중...';
+     await loadWebFonts([], undefined, extensionViewerSettings);  // CSS @font-face 등록 + CRITICAL 폰트만 로드
+-    msg.textContent = 'WASM 로딩 중...';
++    msg.textContent = '문서 편집기를 준비하는 중…';
+     await wasm.initialize();
+     if (import.meta.env.DEV) {
+       initRhwpDev(wasm);
+     }
+@@ -563,9 +564,9 @@ async function initialize(): Promise<void> {
+       canvaskitModeRequest,
+       canvaskitSurfaceRequest,
+       renderProfile,
+       async (mode, surface) => {
+-        msg.textContent = 'CanvasKit 로딩 중...';
++        msg.textContent = '문서 화면을 준비하는 중…';
+         const { CanvasKitLayerRenderer } = await import('@/view/canvaskit-renderer');
+         return CanvasKitLayerRenderer.create(mode, surface, {
+           requirePreparedFontFamilies: renderBackendRequest.backend === 'auto',
+         });
+@@ -864,9 +865,9 @@ async function initialize(): Promise<void> {
+     }
+     rendererInitialized = true;
+   } catch (error) {
+     rendererInitializationError = error instanceof Error ? error.message : String(error);
+-    msg.textContent = `WASM 초기화 실패: ${error}`;
++    msg.textContent = '문서 편집기를 준비하지 못했어요. 문서를 다시 열어 주세요.';
+     console.error('[main] WASM 초기화 실패:', error);
+   }
+ }
+ 
+@@ -2053,9 +2054,9 @@ function getKodocsShellState(): Record<string, unknown> {
+     list: para.headType === 'Bullet' ? 'bullet' : para.headType === 'Number' ? 'number' : null,
+     inTable: ctx.inTable || ctx.inCellSelectionMode || ctx.inTableObjectSelection,
+     cellBlock: ctx.hasMultiCellSelection, merged: ctx.inTable || ctx.inCellSelectionMode,
+     currentPage: Math.min(wasm.pageCount, kodocsCurrentPage + 1), pageCount: wasm.pageCount,
+-    zoom: Math.round(ctx.zoom * 100),
++    zoom: Math.round(ctx.zoom * 100), showMarginGuides: getPageMarginGuidesShown(),
+   };
+ }
+ 
+ installEmbedRuntime({
+@@ -2094,8 +2095,24 @@ installEmbedRuntime({
+         case 'state': return { ...documentAgent?.getDocumentVersion(),
+           canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false,
+           historySessions: true, composing: inputHandler?.isComposingText() ?? false,
+           shell: getKodocsShellState() };
++        case 'marginGuides': {
++          const shown = params.value !== false;
++          if (shown !== getPageMarginGuidesShown()) {
++            setPageMarginGuidesShown(shown);
++            canvasView?.refreshPages();
++            eventBus.emit('command-state-changed');
++          }
++          return { ok: true, shown };
++        }
++        case 'cellPadding': {
++          const presets: Record<string, [number, number]> = { normal: [0.5, 1.8], roomy: [1.5, 2.5], wide: [3, 3.5] };
++          const padding = presets[String(params.value)];
++          if (!padding) throw new Error('칸 안 여백을 골라 주세요.');
++          if (!inputHandler || !getContext().isEditable || editMode === 'form') return { ok: false, reason: 'disabled' };
++          return { ok: inputHandler.applyCellPadding(...padding) };
++        }
+         case 'format': {
+           if (!inputHandler || !getContext().isEditable || editMode === 'form') return { ok: false, reason: 'disabled' };
+           const { name, value } = params;
+           if (name === 'font' && typeof value === 'string' && value.trim() && value.length <= 200) {
+diff --git a/rhwp-studio/src/view/page-margin-guides.ts b/rhwp-studio/src/view/page-margin-guides.ts
+index 81b972a..da0d5c8 100644
+--- a/rhwp-studio/src/view/page-margin-guides.ts
++++ b/rhwp-studio/src/view/page-margin-guides.ts
+@@ -6,13 +6,17 @@ export interface PageSpaceRect {
+   width: number;
+   height: number;
+ }
+ 
+-export const PAGE_MARGIN_GUIDE_COLOR = '#C0C0C0';
++export const PAGE_MARGIN_GUIDE_COLOR = '#D9DBE0';
+ export const PAGE_MARGIN_GUIDE_LINE_WIDTH = 1;
+ export const PAGE_MARGIN_GUIDE_MIN_SCREEN_LINE_WIDTH = 0.8;
+ export const PAGE_MARGIN_GUIDE_MAX_SCREEN_LINE_WIDTH = 1.5;
+-export const PAGE_MARGIN_GUIDE_LENGTH = 22;
++export const PAGE_MARGIN_GUIDE_LENGTH = 14;
++
++let shown = true;
++export const getPageMarginGuidesShown = (): boolean => shown;
++export const setPageMarginGuidesShown = (value: boolean): void => { shown = value; };
+ 
+ export type PageMarginGuideEdges = 'both' | 'top' | 'bottom';
+ 
+ /**
+@@ -46,8 +50,9 @@ export function drawPageMarginGuideCorners(
+   edges: PageMarginGuideEdges = 'both',
+   clip?: PageSpaceRect,
+   displayScale = 1,
+ ): void {
++  if (!shown) return;
+   const ctx = canvas.getContext('2d');
+   if (!ctx) return;
+ 
+   const left = rect.x;

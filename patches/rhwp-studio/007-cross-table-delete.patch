@@ -1,0 +1,63 @@
+diff --git a/rhwp-studio/src/engine/cursor.ts b/rhwp-studio/src/engine/cursor.ts
+index b917440..db35d68 100644
+--- a/rhwp-studio/src/engine/cursor.ts
++++ b/rhwp-studio/src/engine/cursor.ts
+@@ -142,7 +142,9 @@ export class CursorState {
+     const aCell = a.parentParaIndex !== undefined, bCell = b.parentParaIndex !== undefined;
+     const sameCell = aCell && bCell && a.sectionIndex === b.sectionIndex
+       && a.parentParaIndex === b.parentParaIndex && a.controlIndex === b.controlIndex
+-      && a.cellIndex === b.cellIndex && JSON.stringify(a.cellPath) === JSON.stringify(b.cellPath);
++      && a.cellIndex === b.cellIndex
++      && JSON.stringify(cellAxisPath(a).map((p, i, all) => i === all.length - 1 ? { ...p, cellParaIndex: 0 } : p))
++        === JSON.stringify(cellAxisPath(b).map((p, i, all) => i === all.length - 1 ? { ...p, cellParaIndex: 0 } : p));
+     if ((aCell || bCell) && !sameCell && !a.isTextBox && !b.isTextBox) {
+       const body = (p: DocumentPosition): DocumentPosition => {
+         if (p.parentParaIndex === undefined) return { ...p };
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index 043ee77..9196651 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -1609,7 +1609,7 @@ export class InputHandler {
+           hit.parentParaIndex === sel.anchor.parentParaIndex &&
+           hit.controlIndex === sel.anchor.controlIndex &&
+           hit.cellIndex === sel.anchor.cellIndex;
+-        if (anchorInCell && !hitInSameCell) {
++        if (anchorInCell && !hitInSameCell && (sel.anchor.isTextBox || hit.isTextBox)) {
+           return;
+         }
+       }
+@@ -2912,7 +2912,33 @@ export class InputHandler {
+     if (!this.canDeleteSelectionInFormMode()) return;
+ 
+     // [Task #3416] F3 블록이면 확장 단계도 함께 기록한다 — 한컴은 undo 뒤 단계까지 되돌린다.
+-    const cmd = new DeleteSelectionCommand(sel.start, sel.end, this.cursor.blockSelectionPhase());
++    // 글 범위 지우기는 표 개체를 남긴다. 선택에 든 표는 같은 되돌리기 묶음에서 지운다.
++    const tables = !sel.start.parentParaIndex && sel.start.parentParaIndex !== 0
++      ? this.bodyTableAnchors().filter(t =>
++        (t.sec > sel.start.sectionIndex || (t.sec === sel.start.sectionIndex
++          && (t.para > sel.start.paragraphIndex || (t.para === sel.start.paragraphIndex && t.off >= sel.start.charOffset))))
++        && (t.sec < sel.end.sectionIndex || (t.sec === sel.end.sectionIndex
++          && (t.para < sel.end.paragraphIndex || (t.para === sel.end.paragraphIndex && t.off < sel.end.charOffset)))))
++      : [];
++    const deleteWithTables = (wasm: WasmBridge): DocumentPosition => {
++      const before = wasm.getParagraphLength(sel.end.sectionIndex, sel.end.paragraphIndex);
++      for (const t of [...tables].sort((a, b) => b.sec - a.sec || b.para - a.para || b.ci - a.ci)) {
++        wasm.deleteTableControl(t.sec, t.para, t.ci);
++      }
++      const after = wasm.getParagraphLength(sel.end.sectionIndex, sel.end.paragraphIndex);
++      wasm.deleteRange(sel.start.sectionIndex, sel.start.paragraphIndex, sel.start.charOffset,
++        sel.end.paragraphIndex, Math.max(0, sel.end.charOffset - (before - after)));
++      return { ...sel.start };
++    };
++    if (tables.length && options?.deferRecord) {
++      this.cursor.clearSelection();
++      this.cursor.moveTo(deleteWithTables(this.wasm));
++      this.cursor.resetPreferredX();
++      return;
++    }
++    const cmd = tables.length
++      ? new SnapshotCommand('deleteSelection', sel.end, sel.start, deleteWithTables)
++      : new DeleteSelectionCommand(sel.start, sel.end, this.cursor.blockSelectionPhase());
+     this.cursor.clearSelection();
+     if (options?.deferRecord) {
+       // 붙여넣기 등 스냅샷 콜백에서 호출될 때 — 히스토리 기록 없이 직접 실행만.

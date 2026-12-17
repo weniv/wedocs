@@ -1,0 +1,156 @@
+diff --git a/rhwp-studio/src/core/wasm-bridge.ts b/rhwp-studio/src/core/wasm-bridge.ts
+index 07f83b9..3d92f81 100644
+--- a/rhwp-studio/src/core/wasm-bridge.ts
++++ b/rhwp-studio/src/core/wasm-bridge.ts
+@@ -301,6 +301,40 @@ function installCanvasFontSubstitution(): void {
+ 
+ export class WasmBridge {
+   private doc: HwpDocument | null = null;
++  // 호스트 AI 편집의 문서 경계에서도 코어 snapshot/fragment ID를 보존한다.
++  private hostDocuments = new Map<HwpDocument, number>();
++
++  retainHostDocument() {
++    if (!this.doc) throw new Error('문서가 열려 있지 않아요.');
++    this.hostDocuments.set(this.doc, (this.hostDocuments.get(this.doc) ?? 0) + 1);
++    return { doc: this.doc, fileName: this._fileName, fileHandle: this._currentFileHandle,
++      requiresPasswordForSave: this._requiresPasswordForSave, digest: this._documentDigest };
++  }
++
++  restoreHostDocument(saved: ReturnType<WasmBridge['retainHostDocument']>): DocumentInfo {
++    if (!this.hostDocuments.has(saved.doc)) throw new Error('편집 기록이 이미 해제되었어요.');
++    const previous = this.doc;
++    this.doc = saved.doc;
++    this._fileName = saved.fileName;
++    this._currentFileHandle = saved.fileHandle;
++    this._requiresPasswordForSave = saved.requiresPasswordForSave;
++    this._documentDigest = saved.digest;
++    this._documentGeneration += 1;
++    this.releaseCanvasFontResources();
++    if (previous && previous !== this.doc && !this.hostDocuments.has(previous)) previous.free();
++    this.onFileNameChanged?.(this._fileName);
++    return this.getDocumentInfo();
++  }
++
++  releaseHostDocument(saved: ReturnType<WasmBridge['retainHostDocument']>): void {
++    const references = this.hostDocuments.get(saved.doc);
++    if (references === undefined) return;
++    if (references > 1) this.hostDocuments.set(saved.doc, references - 1);
++    else {
++      this.hostDocuments.delete(saved.doc);
++      if (saved.doc !== this.doc) saved.doc.free();
++    }
++  }
+   private canvasMetrics = new CanvasMetricSession();
+   private readonly hostCanvasFonts = new HostCanvasFontSession();
+   private canvasFontGeneration = 0;
+@@ -439,6 +473,10 @@ export class WasmBridge {
+    */
+   releaseDocument(): void {
+     this.releaseCanvasFontResources();
++    for (const retained of this.hostDocuments.keys()) {
++      if (retained !== this.doc) retained.free();
++    }
++    this.hostDocuments.clear();
+     if (this.doc) {
+       try {
+         this.doc.free();
+@@ -480,7 +518,7 @@ export class WasmBridge {
+       this._documentDigest = nextDocumentDigest;
+       this._documentGeneration += 1;
+       this.releaseCanvasFontResources();
+-      if (previousDoc) {
++      if (previousDoc && !this.hostDocuments.has(previousDoc)) {
+         try {
+           previousDoc.free();
+         } catch {
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index a4b4e7c..8a3a950 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -5492,6 +5492,21 @@ export class InputHandler {
+   /** Undo 가능한가? */
+   canUndo(): boolean { return this.history.canUndo(); }
+ 
++  isComposingText(): boolean { return this.isComposing || this._iosComposing; }
++
++  captureHostHistory(): CommandHistory {
++    if (this.isComposingText()) throw new Error('글자 입력을 마친 뒤 다시 시도해 주세요.');
++    this.flushDeferredPaginationIfNeeded('before-host-edit', false);
++    const history = this.history;
++    this.history = new CommandHistory();
++    return history;
++  }
++
++  restoreHostHistory(history: CommandHistory): void {
++    this.history = history;
++    this.eventBus.emit('command-state-changed');
++  }
++
+   /** Redo 가능한가? */
+   canRedo(): boolean { return this.history.canRedo(); }
+ 
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 060d113..0acc070 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2005,6 +2005,18 @@ void initPromise.then(() => {
+   maybeShowSkinOnboarding();
+ });
+ 
++const kodocsSessions = new Map<number, {
++  document: ReturnType<WasmBridge['retainHostDocument']>;
++  history: ReturnType<InputHandler['captureHostHistory']>;
++}>();
++let kodocsSessionId = 0;
++const checkKodocsVersion = (expected: unknown) => {
++  const current = documentAgent?.getDocumentVersion();
++  if (!current || `${current.documentEpoch}:${current.changeSeq}` !== expected) {
++    throw new Error('문서가 바뀌어 편집을 멈췄어요. 다시 시도해 주세요.');
++  }
++};
++
+ installEmbedRuntime({
+   hostWindow: window,
+   parentWindow: window.parent,
+@@ -2025,7 +2037,40 @@ installEmbedRuntime({
+       const vm = canvasView?.getViewportManager();
+       switch (operation) {
+         case 'state': return { ...documentAgent?.getDocumentVersion(),
+-          canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false };
++          canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false,
++          historySessions: true, composing: inputHandler?.isComposingText() ?? false };
++        case 'captureSession': {
++          checkKodocsVersion(params.expectedVersion);
++          if (!inputHandler) throw new Error('편집기가 준비되지 않았어요.');
++          const history = inputHandler.captureHostHistory();
++          const saved = { document: wasm.retainHostDocument(), history };
++          const id = ++kodocsSessionId;
++          kodocsSessions.set(id, saved);
++          return { id };
++        }
++        case 'restoreSession': {
++          const saved = kodocsSessions.get(Number(params.id));
++          if (!saved) throw new Error('편집 기록이 이미 해제되었어요.');
++          inputHandler?.deactivate();
++          const docInfo = wasm.restoreHostDocument(saved.document);
++          prepareCanvasRendererDocument();
++          plugins.notifyDocumentSwap();
++          eventBus.emit('document-swapped');
++          await initializeDocument(docInfo, wasm.fileName, { suppressDialogs: true });
++          inputHandler?.restoreHostHistory(saved.history);
++          return true;
++        }
++        case 'discardSession': {
++          const id = Number(params.id), saved = kodocsSessions.get(id);
++          if (saved) { kodocsSessions.delete(id); wasm.releaseHostDocument(saved.document); }
++          return true;
++        }
++        case 'markSaved': {
++          const current = documentAgent?.getDocumentVersion();
++          if (!current || `${current.documentEpoch}:${current.changeSeq}` !== params.expectedVersion) return { saved: false };
++          completeHostSave(typeof params.fileName === 'string' ? params.fileName : undefined);
++          return { saved: true };
++        }
+         case 'export': return wasm.exportHwpxWithReport();
+         case 'validate': {
+           const doc = new HwpDocument(new Uint8Array(params.data as ArrayBuffer));

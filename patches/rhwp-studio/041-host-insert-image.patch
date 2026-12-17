@@ -1,0 +1,25 @@
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index a3b03cb..b4f7015 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2190,6 +2190,20 @@ installEmbedRuntime({
+           const doc = new HwpDocument(data);
+           try { return { pageCount: doc.pageCount() }; } finally { doc.free(); }
+         }
++        // [wedocs] 바깥 틀이 만든 그림(차트 PNG 등)을 커서 자리에 글자처럼 넣고 고른다 (실행 취소 한 단계)
++        case 'insertImage': {
++          if (!inputHandler || !getContext().isEditable || editMode === 'form') return { ok: false, reason: 'disabled' };
++          const data = params.data instanceof Uint8Array ? params.data : new Uint8Array(params.data as ArrayBuffer);
++          if (!data.length || data.length > 20 * 1024 * 1024) throw new Error('그림이 비었거나 너무 커요 (20MB까지).');
++          const ext = ['png', 'jpg', 'jpeg', 'gif', 'bmp'].includes(String(params.ext)) ? String(params.ext) : 'png';
++          const bitmap = await createImageBitmap(new Blob([data as BlobPart]));
++          const size = { width: bitmap.width, height: bitmap.height };
++          bitmap.close();
++          const placed = inputHandler.insertImageAtCursor(data, ext, size.width, size.height, String(params.name || '그림'));
++          if (placed.fallback) return { ok: false, reason: 'place', message: '머리말·꼬리말·각주·표 선택 중에는 그림을 넣을 수 없어요. 본문에 커서를 두고 다시 해 주세요.' };
++          if (!placed.ok) throw new Error(placed.error || '그림을 넣지 못했어요.');
++          return { ok: true };
++        }
+         case 'markChanged': documentState.markDirty('host'); return true;
+         case 'view': return { top: vm?.getScrollY() ?? 0, left: vm?.getScrollX() ?? 0 };
+         case 'restoreView':

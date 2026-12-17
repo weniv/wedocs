@@ -1,0 +1,14 @@
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index b6bbea7..465386a 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -3329,6 +3329,9 @@ export class InputHandler {
+       case 'record': {
+         const pos = this.cursor.getPosition();
+         this.history.recordWithoutExecute(desc.command, this.wasm);
++        // 이미 문서에 반영된 변경(그림 끌어 옮기기·크기 바꾸기 등)을 기록만 한다. 변경 알림은 내야
++        // 고침 표시·변경 번호가 바뀌어, 바로 저장해도 바뀌기 전 내용(이전 내보내기)을 쓰지 않는다.
++        this.eventBus.emit('document-mutated', 'record');
+         this.refreshAfterOperation(desc.meta?.refresh, 'none', desc.command.type, pos, pos);
+         break;
+       }

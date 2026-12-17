@@ -1,0 +1,18 @@
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+const require = createRequire(import.meta.url);
+const env = { ...process.env };
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "kodocs-shell-electron-"));
+env.WEDOCS_SHELL_ROOT = temp;
+delete env.ELECTRON_RUN_AS_NODE;
+delete env.WEDOCS_DEV_URL;
+const child = spawn(require("electron"), [fileURLToPath(new URL("./shell-electron-check.cjs", import.meta.url))], { env, stdio: "inherit", windowsHide: true });
+const timeout = setTimeout(() => { console.error("Electron shell check exceeded 5 minutes."); child.kill(); }, 300000);
+process.exitCode = await new Promise((resolve) => { child.on("error", (error) => { console.error(error); resolve(1); }); child.on("exit", (code) => resolve(code ?? 1)); });
+clearTimeout(timeout);
+await new Promise((resolve) => setTimeout(resolve, 500));
+fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });

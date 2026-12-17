@@ -1,0 +1,56 @@
+diff --git a/npm/editor/origin.js b/npm/editor/origin.js
+new file mode 100644
+index 0000000..d17a4f4
+--- /dev/null
++++ b/npm/editor/origin.js
+@@ -0,0 +1,10 @@
++// 앱의 특권 출처 하나만 더 허용한다. file:과 불투명 출처는 받지 않는다.
++export function studioOrigin(url) {
++  if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
++  if (url.protocol === 'wenote-kodocs:' && url.host === 'app' && !url.username && !url.password) return 'wenote-kodocs://app';
++  throw new Error('Studio requires HTTP(S) or the kodocs app origin');
++}
++export function isUsableParentOrigin(origin) {
++  if (!origin || origin === 'null') return false;
++  try { return studioOrigin(new URL(origin)) === origin; } catch { return false; }
++}
+diff --git a/npm/editor/transport.js b/npm/editor/transport.js
+index a9c8d5c..557d31c 100644
+--- a/npm/editor/transport.js
++++ b/npm/editor/transport.js
+@@ -1,3 +1,4 @@
++import { studioOrigin } from './origin.js';
+ const PROTOCOL_VERSION = 1;
+ const CAPABILITIES = [
+   'transferable-array-buffer',
+@@ -68,11 +69,7 @@ export class EditorTransport {
+   constructor(iframe, studioUrl, options = {}) {
+     this._iframe = iframe;
+     const targetUrl = new URL(studioUrl, globalThis.location?.href);
+-    const appScheme = targetUrl.protocol === 'wenote-kodocs:' && targetUrl.host === 'app' && !targetUrl.username && !targetUrl.password;
+-    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:' && !appScheme) {
+-      throw new Error('studioUrl must use HTTP(S)');
+-    }
+-    this._targetOrigin = appScheme ? 'wenote-kodocs://app' : targetUrl.origin;
++    this._targetOrigin = studioOrigin(targetUrl);
+     this._window = options.window || window;
+     this._requestTimeoutMs = options.requestTimeoutMs;
+     this._handshakeTimeoutMs = options.handshakeTimeoutMs ?? 1000;
+diff --git a/rhwp-studio/src/embed/protocol.ts b/rhwp-studio/src/embed/protocol.ts
+index f356514..daab97a 100644
+--- a/rhwp-studio/src/embed/protocol.ts
++++ b/rhwp-studio/src/embed/protocol.ts
+@@ -105,12 +105,4 @@ export function isRequestAttempt(
+     && Number.isSafeInteger(value.id);
+ }
+ 
+-export function isUsableParentOrigin(origin: string): boolean {
+-  if (!origin || origin === 'null') return false;
+-  try {
+-    const protocol = new URL(origin).protocol;
+-    return protocol === 'http:' || protocol === 'https:' || origin === 'wenote-kodocs://app';
+-  } catch {
+-    return false;
+-  }
+-}
++export { isUsableParentOrigin } from '../../../npm/editor/origin.js';

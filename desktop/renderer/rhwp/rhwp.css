@@ -1,0 +1,7 @@
+.rhwp-workspace{position:relative;flex:1;min-height:0;height:100%;overflow:hidden}
+.rhwp-mount{width:100%;height:100%}
+.rhwp-mount>iframe{display:block;width:100%;height:100%}
+.rhwp-loading{position:absolute;inset:0;display:grid;place-items:center;background:var(--desk);color:var(--grayLv3A11y);font:13px/1.6 Pretendard,sans-serif;pointer-events:none}
+.rhwp-loss-dialog{max-width:440px;padding:24px;border:1px solid #ccc;border-radius:8px}
+.rhwp-loss-dialog::backdrop{background:#0005}
+.rhwp-loss-dialog button{margin:16px 8px 0 0;padding:6px 14px}

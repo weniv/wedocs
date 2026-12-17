@@ -1,0 +1,73 @@
+diff --git a/npm/editor/index.d.ts b/npm/editor/index.d.ts
+index 6b35540..6015bbb 100644
+--- a/npm/editor/index.d.ts
++++ b/npm/editor/index.d.ts
+@@ -325,6 +325,8 @@ export declare class RhwpEditor {
+   focusTarget(target: RhwpBodyParagraphTargetV1): Promise<{ focused: boolean; page: number }>;
+   /** agent apply/revert가 commit된 뒤 strict v1 변경 이벤트 구독 */
+   onDocumentChanged(listener: (event: RhwpDocumentChangedEventV1) => void): () => void;
++  onStateChanged(listener: () => void): () => void;
++  kodocs(operation: string, args?: Record<string, unknown>): Promise<any>;
+   /** iframe 엘리먼트를 반환합니다 */
+   readonly element: HTMLIFrameElement;
+   // ── 브리지 표면 ────────────────────────────────────────────────
+diff --git a/npm/editor/index.js b/npm/editor/index.js
+index 693093a..82e6a05 100644
+--- a/npm/editor/index.js
++++ b/npm/editor/index.js
+@@ -124,6 +124,7 @@ export class RhwpEditor {
+ 
+   // kodocs의 저장 검사·변경 번호·화면 자리. 기존 RPC와 같은 채널을 쓴다.
+   kodocs(operation, args = {}) { return this._request('kodocs', { operation, args }); }
++  onStateChanged(listener) { return this._transport.on('kodocsStateChanged', listener); }
+ 
+   /** WASM 초기화 완료 대기 @internal */
+   async _waitReady() {
+diff --git a/rhwp-studio/src/embed/runtime.ts b/rhwp-studio/src/embed/runtime.ts
+index fe02079..fcbba93 100644
+--- a/rhwp-studio/src/embed/runtime.ts
++++ b/rhwp-studio/src/embed/runtime.ts
+@@ -15,6 +15,7 @@ interface EmbedRuntimeOptions {
+   hostWindow: Window;
+   parentWindow: Window;
+   handlers: EmbedRpcHandlers;
++  subscribeStateChanged?: (listener: () => void) => () => void;
+   subscribeDocumentChanged?: (listener: (payload: unknown) => void) => () => void;
+ }
+ 
+@@ -201,7 +202,13 @@ export function installEmbedRuntime(options: EmbedRuntimeOptions): () => void {
+           ? options.subscribeDocumentChanged
+           : undefined,
+       );
+-      binding = { origin: event.origin, sessionId: event.data.sessionId, port, offDocumentChanged };
++      const sessionId = event.data.sessionId;
++      const offStateChanged = options.subscribeStateChanged?.(() => {
++        port.postMessage({ type: 'rhwp-event', version: EMBED_PROTOCOL_VERSION,
++          sessionId, event: 'kodocsStateChanged', payload: null });
++      });
++      binding = { origin: event.origin, sessionId, port,
++        offDocumentChanged: () => { offDocumentChanged(); offStateChanged?.(); } };
+       return;
+     }
+     if (binding) return;
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 9551c97..5d92168 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2009,6 +2009,16 @@ installEmbedRuntime({
+   hostWindow: window,
+   parentWindow: window.parent,
+   subscribeDocumentChanged: (listener) => eventBus.on('document-agent-changed', listener),
++  subscribeStateChanged: (listener) => {
++    let queued = false, active = true;
++    const changed = () => {
++      if (queued) return;
++      queued = true;
++      queueMicrotask(() => { queued = false; if (active) listener(); });
++    };
++    const off = ['document-mutated', 'document-dirty-changed', 'document-swapped'].map(name => eventBus.on(name, changed));
++    return () => { active = false; off.forEach(stop => stop()); };
++  },
+   handlers: {
+     async kodocs(operation, params) {
+       await initPromise;

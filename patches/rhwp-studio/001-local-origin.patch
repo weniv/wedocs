@@ -1,0 +1,56 @@
+diff --git a/npm/editor/index.js b/npm/editor/index.js
+index f4ed3c6..093ac28 100644
+--- a/npm/editor/index.js
++++ b/npm/editor/index.js
+@@ -22,7 +22,7 @@ import {
+   validateTextCommandReceipt,
+ } from './document-agent-contract.js';
+ 
+-const DEFAULT_STUDIO_URL = 'https://edwardkim.github.io/rhwp/';
++const DEFAULT_STUDIO_URL = '/rhwp-studio/?chrome=embed';
+ 
+ /**
+  * HWP 에디터를 생성하여 지정된 컨테이너에 마운트합니다.
+@@ -67,8 +67,9 @@ export async function createEditor(container, options = {}) {
+   el.appendChild(iframe);
+ 
+   // iframe 로드 대기
+-  await new Promise((resolve) => {
+-    iframe.addEventListener('load', resolve, { once: true });
++  await new Promise((resolve, reject) => {
++    const timer = setTimeout(() => { iframe.remove(); reject(new Error('Studio load timeout')); }, options.loadTimeoutMs ?? 20000);
++    iframe.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
+   });
+ 
+   // WASM 초기화 대기 (ready 메서드로 확인)
+diff --git a/npm/editor/transport.js b/npm/editor/transport.js
+index c854988..a9c8d5c 100644
+--- a/npm/editor/transport.js
++++ b/npm/editor/transport.js
+@@ -68,10 +68,11 @@ export class EditorTransport {
+   constructor(iframe, studioUrl, options = {}) {
+     this._iframe = iframe;
+     const targetUrl = new URL(studioUrl, globalThis.location?.href);
+-    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
++    const appScheme = targetUrl.protocol === 'wenote-kodocs:' && targetUrl.host === 'app' && !targetUrl.username && !targetUrl.password;
++    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:' && !appScheme) {
+       throw new Error('studioUrl must use HTTP(S)');
+     }
+-    this._targetOrigin = targetUrl.origin;
++    this._targetOrigin = appScheme ? 'wenote-kodocs://app' : targetUrl.origin;
+     this._window = options.window || window;
+     this._requestTimeoutMs = options.requestTimeoutMs;
+     this._handshakeTimeoutMs = options.handshakeTimeoutMs ?? 1000;
+diff --git a/rhwp-studio/src/embed/protocol.ts b/rhwp-studio/src/embed/protocol.ts
+index 5c625f7..f356514 100644
+--- a/rhwp-studio/src/embed/protocol.ts
++++ b/rhwp-studio/src/embed/protocol.ts
+@@ -109,7 +109,7 @@ export function isUsableParentOrigin(origin: string): boolean {
+   if (!origin || origin === 'null') return false;
+   try {
+     const protocol = new URL(origin).protocol;
+-    return protocol === 'http:' || protocol === 'https:';
++    return protocol === 'http:' || protocol === 'https:' || origin === 'wenote-kodocs://app';
+   } catch {
+     return false;
+   }

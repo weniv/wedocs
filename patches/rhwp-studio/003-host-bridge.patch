@@ -1,0 +1,89 @@
+diff --git a/npm/editor/index.js b/npm/editor/index.js
+index 093ac28..cd9165b 100644
+--- a/npm/editor/index.js
++++ b/npm/editor/index.js
+@@ -113,6 +113,9 @@ export class RhwpEditor {
+     return this._transport.request(method, params);
+   }
+ 
++  // kodocs의 저장 검사·변경 번호·화면 자리. 기존 RPC와 같은 채널을 쓴다.
++  kodocs(operation, args = {}) { return this._request('kodocs', { operation, args }); }
++
+   /** WASM 초기화 완료 대기 @internal */
+   async _waitReady() {
+     for (let i = 0; i < 30; i++) {
+diff --git a/rhwp-studio/src/document-agent/controller.ts b/rhwp-studio/src/document-agent/controller.ts
+index b0a3502..d159200 100644
+--- a/rhwp-studio/src/document-agent/controller.ts
++++ b/rhwp-studio/src/document-agent/controller.ts
+@@ -338,6 +338,12 @@ export class DocumentAgentController {
+     this.offMutation();
+   }
+ 
++  getDocumentVersion() {
++    this.syncGeneration();
++    return { documentEpoch: this.documentEpoch, changeSeq: this.changeSeq,
++      dirty: this.deps.isDirty(), pageCount: this.deps.wasm.pageCount };
++  }
++
+   getDocumentState(): RhwpDocumentStateV1 {
+     this.syncGeneration();
+     const format = this.currentFormat();
+diff --git a/rhwp-studio/src/embed/rpc-router.ts b/rhwp-studio/src/embed/rpc-router.ts
+index 9723fff..17d7b8c 100644
+--- a/rhwp-studio/src/embed/rpc-router.ts
++++ b/rhwp-studio/src/embed/rpc-router.ts
+@@ -29,6 +29,7 @@ export interface EmbedNotifySavedResult {
+ }
+ 
+ export interface EmbedRpcHandlers {
++  kodocs(operation: string, params: Record<string, unknown>): Promise<unknown>;
+   ready(): Promise<boolean>;
+   loadFile(
+     data: Uint8Array,
+@@ -122,6 +123,7 @@ export async function routeEmbedRequest(
+ ): Promise<unknown> {
+   const params = asParams(rawParams);
+   switch (method) {
++    case 'kodocs': return handlers.kodocs(asId(params.operation), asParams(params.args));
+     case 'ready': return handlers.ready();
+     case 'loadFile':
+       return handlers.loadFile(
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index af3cf64..9a8e8f0 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -1,4 +1,5 @@
+ import '@/core/kodocs-offline';
++import { HwpDocument } from '@wasm/rhwp.js';
+ import { setHostFontProvider, onHostFontsChanged, hasHostFontProvider, prepareHostFontCatalog, getHostFontState, localFontFaceKey, type LocalFontRecord } from '@/core/local-fonts';
+ import { collectHostFontRequests } from '@/core/host-font-requests';
+ import { WasmBridge } from '@/core/wasm-bridge';
+@@ -2009,6 +2010,27 @@ installEmbedRuntime({
+   parentWindow: window.parent,
+   subscribeDocumentChanged: (listener) => eventBus.on('document-agent-changed', listener),
+   handlers: {
++    async kodocs(operation, params) {
++      await initPromise;
++      const vm = canvasView?.getViewportManager();
++      switch (operation) {
++        case 'state': return { ...documentAgent?.getDocumentVersion(),
++          canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false };
++        case 'export': return wasm.exportHwpxWithReport();
++        case 'validate': {
++          const doc = new HwpDocument(new Uint8Array(params.data as ArrayBuffer));
++          try { return { pageCount: doc.pageCount() }; } finally { doc.free(); }
++        }
++        case 'markChanged': documentState.markDirty('host'); return true;
++        case 'view': return { top: vm?.getScrollY() ?? 0, left: vm?.getScrollX() ?? 0 };
++        case 'restoreView':
++          vm?.setScrollTop(Number(params.top) || 0);
++          vm?.setScrollLeft(Number(params.left) || 0);
++          return true;
++        case 'focus': inputHandler?.focus(); return true;
++        default: throw new Error('알 수 없는 호스트 부탁');
++      }
++    },
+     async ready() {
+       await initPromise;
+       return true;

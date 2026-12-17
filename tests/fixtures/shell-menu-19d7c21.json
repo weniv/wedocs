@@ -1,0 +1,822 @@
+{
+  "win32": [
+    {
+      "label": "파일",
+      "submenu": [
+        {
+          "label": "새 문서",
+          "accelerator": "CmdOrCtrl+N"
+        },
+        {
+          "label": "새 Word 문서"
+        },
+        {
+          "label": "새 창",
+          "accelerator": "CmdOrCtrl+Shift+N"
+        },
+        {
+          "label": "열기…",
+          "accelerator": "CmdOrCtrl+O"
+        },
+        {
+          "label": "최근 파일",
+          "submenu": [
+            {
+              "label": "최근 파일 없음",
+              "enabled": false
+            }
+          ]
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "저장",
+          "accelerator": "CmdOrCtrl+S"
+        },
+        {
+          "label": "다른 이름으로 저장…",
+          "accelerator": "CmdOrCtrl+Shift+S"
+        },
+        {
+          "label": "PDF로 내보내기…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "인쇄…",
+          "accelerator": "CmdOrCtrl+P"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "파일 위치 열기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "탭 닫기",
+          "accelerator": "CmdOrCtrl+W"
+        },
+        {
+          "label": "창 닫기",
+          "accelerator": "CmdOrCtrl+Shift+W"
+        },
+        {
+          "role": "quit",
+          "label": "끝내기"
+        }
+      ]
+    },
+    {
+      "label": "편집",
+      "submenu": [
+        {
+          "label": "실행 취소",
+          "accelerator": "CmdOrCtrl+Z",
+          "registerAccelerator": false
+        },
+        {
+          "label": "다시 실행",
+          "accelerator": "CmdOrCtrl+Y",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "cut",
+          "label": "잘라내기"
+        },
+        {
+          "role": "copy",
+          "label": "복사"
+        },
+        {
+          "role": "paste",
+          "label": "붙여넣기"
+        },
+        {
+          "label": "모두 선택",
+          "accelerator": "CmdOrCtrl+A",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "찾기…",
+          "accelerator": "CmdOrCtrl+F"
+        },
+        {
+          "label": "찾아 바꾸기…",
+          "accelerator": "CmdOrCtrl+H"
+        }
+      ]
+    },
+    {
+      "label": "서식",
+      "submenu": [
+        {
+          "label": "굵게",
+          "accelerator": "CmdOrCtrl+B",
+          "registerAccelerator": false
+        },
+        {
+          "label": "기울임",
+          "accelerator": "CmdOrCtrl+I",
+          "registerAccelerator": false
+        },
+        {
+          "label": "밑줄",
+          "accelerator": "CmdOrCtrl+U",
+          "registerAccelerator": false
+        },
+        {
+          "label": "취소선"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "글자 크게",
+          "accelerator": "CmdOrCtrl+]",
+          "registerAccelerator": false
+        },
+        {
+          "label": "글자 작게",
+          "accelerator": "CmdOrCtrl+[",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "왼쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+L",
+          "registerAccelerator": false
+        },
+        {
+          "label": "가운데 정렬",
+          "accelerator": "CmdOrCtrl+Shift+C",
+          "registerAccelerator": false
+        },
+        {
+          "label": "오른쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+R",
+          "registerAccelerator": false
+        },
+        {
+          "label": "양쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+M",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "들여쓰기"
+        },
+        {
+          "label": "내어쓰기"
+        }
+      ]
+    },
+    {
+      "label": "입력",
+      "submenu": [
+        {
+          "label": "표…"
+        },
+        {
+          "label": "그림…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "쪽 나누기 (한글 표 안의 Ctrl+Enter는 아래에 줄 넣기)",
+          "accelerator": "CmdOrCtrl+Enter",
+          "registerAccelerator": false
+        },
+        {
+          "label": "줄 바꿈",
+          "accelerator": "Shift+Enter",
+          "registerAccelerator": false
+        }
+      ]
+    },
+    {
+      "label": "표",
+      "submenu": [
+        {
+          "label": "위에 줄 넣기"
+        },
+        {
+          "label": "아래에 줄 넣기"
+        },
+        {
+          "label": "왼쪽에 칸 넣기"
+        },
+        {
+          "label": "오른쪽에 칸 넣기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "줄 지우기"
+        },
+        {
+          "label": "칸 지우기"
+        },
+        {
+          "label": "표 지우기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "셀 합치기"
+        },
+        {
+          "label": "셀 나누기"
+        },
+        {
+          "label": "표/셀 속성… (F5로 고른 칸 모두)"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "칸 안 여백 (고른 칸, 없으면 표 전체)",
+          "submenu": [
+            {
+              "label": "기본 (위아래 0.5mm · 좌우 1.8mm)"
+            },
+            {
+              "label": "넉넉하게 (위아래 1.5mm · 좌우 2.5mm)"
+            },
+            {
+              "label": "아주 넉넉하게 (위아래 3mm · 좌우 3.5mm)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "보기",
+      "submenu": [
+        {
+          "label": "이전 편집기로 열기 / rhwp로 열기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "확대",
+          "accelerator": "CmdOrCtrl+="
+        },
+        {
+          "label": "축소",
+          "accelerator": "CmdOrCtrl+-"
+        },
+        {
+          "label": "100%",
+          "accelerator": "CmdOrCtrl+0"
+        },
+        {
+          "label": "폭에 맞추기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "다음 탭",
+          "accelerator": "Ctrl+Tab"
+        },
+        {
+          "label": "이전 탭",
+          "accelerator": "Ctrl+Shift+Tab"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "togglefullscreen",
+          "label": "전체 화면"
+        }
+      ]
+    },
+    {
+      "label": "AI",
+      "submenu": [
+        {
+          "label": "Claude Desktop에 연결…"
+        },
+        {
+          "label": "Claude Code에 연결…"
+        },
+        {
+          "label": "Claude Code 열기"
+        },
+        {
+          "label": "ChatGPT Desktop에 연결…"
+        },
+        {
+          "label": "Codex에 연결…"
+        },
+        {
+          "label": "Codex 열기"
+        },
+        {
+          "label": "AI가 볼 문서 폴더…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "AI 활동 기록"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "Claude Desktop 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "Claude Code 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "ChatGPT Desktop 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "Codex 연결 끊기",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "label": "도움말",
+      "role": "help",
+      "submenu": [
+        {
+          "label": "단축키",
+          "accelerator": "CmdOrCtrl+/"
+        },
+        {
+          "label": "사용 라이선스"
+        },
+        {
+          "label": "제3자 라이선스 고지"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "wedocs 정보"
+        }
+      ]
+    }
+  ],
+  "darwin": [
+    {
+      "label": "kodocs",
+      "submenu": [
+        {
+          "label": "wedocs 정보"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "services",
+          "label": "서비스"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "hide",
+          "label": "wedocs 가리기"
+        },
+        {
+          "role": "hideOthers",
+          "label": "기타 가리기"
+        },
+        {
+          "role": "unhide",
+          "label": "모두 보기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "quit",
+          "label": "wedocs 종료"
+        }
+      ]
+    },
+    {
+      "label": "파일",
+      "submenu": [
+        {
+          "label": "새 문서",
+          "accelerator": "CmdOrCtrl+N"
+        },
+        {
+          "label": "새 Word 문서"
+        },
+        {
+          "label": "새 창",
+          "accelerator": "CmdOrCtrl+Shift+N"
+        },
+        {
+          "label": "열기…",
+          "accelerator": "CmdOrCtrl+O"
+        },
+        {
+          "label": "최근 파일",
+          "submenu": [
+            {
+              "label": "최근 파일 없음",
+              "enabled": false
+            }
+          ]
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "저장",
+          "accelerator": "CmdOrCtrl+S"
+        },
+        {
+          "label": "다른 이름으로 저장…",
+          "accelerator": "CmdOrCtrl+Shift+S"
+        },
+        {
+          "label": "PDF로 내보내기…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "인쇄…",
+          "accelerator": "CmdOrCtrl+P"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "Finder에서 보기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "탭 닫기",
+          "accelerator": "CmdOrCtrl+W"
+        },
+        {
+          "label": "창 닫기",
+          "accelerator": "CmdOrCtrl+Shift+W"
+        }
+      ]
+    },
+    {
+      "label": "편집",
+      "submenu": [
+        {
+          "label": "실행 취소",
+          "accelerator": "CmdOrCtrl+Z",
+          "registerAccelerator": false
+        },
+        {
+          "label": "다시 실행",
+          "accelerator": "Shift+CmdOrCtrl+Z",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "cut",
+          "label": "잘라내기"
+        },
+        {
+          "role": "copy",
+          "label": "복사"
+        },
+        {
+          "role": "paste",
+          "label": "붙여넣기"
+        },
+        {
+          "label": "모두 선택",
+          "accelerator": "CmdOrCtrl+A",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "찾기…",
+          "accelerator": "CmdOrCtrl+F"
+        },
+        {
+          "label": "찾아 바꾸기…",
+          "accelerator": "CmdOrCtrl+H"
+        }
+      ]
+    },
+    {
+      "label": "서식",
+      "submenu": [
+        {
+          "label": "굵게",
+          "accelerator": "CmdOrCtrl+B",
+          "registerAccelerator": false
+        },
+        {
+          "label": "기울임",
+          "accelerator": "CmdOrCtrl+I",
+          "registerAccelerator": false
+        },
+        {
+          "label": "밑줄",
+          "accelerator": "CmdOrCtrl+U",
+          "registerAccelerator": false
+        },
+        {
+          "label": "취소선"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "글자 크게",
+          "accelerator": "CmdOrCtrl+]",
+          "registerAccelerator": false
+        },
+        {
+          "label": "글자 작게",
+          "accelerator": "CmdOrCtrl+[",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "왼쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+L",
+          "registerAccelerator": false
+        },
+        {
+          "label": "가운데 정렬",
+          "accelerator": "CmdOrCtrl+Shift+C",
+          "registerAccelerator": false
+        },
+        {
+          "label": "오른쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+R",
+          "registerAccelerator": false
+        },
+        {
+          "label": "양쪽 정렬",
+          "accelerator": "CmdOrCtrl+Shift+M",
+          "registerAccelerator": false
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "들여쓰기"
+        },
+        {
+          "label": "내어쓰기"
+        }
+      ]
+    },
+    {
+      "label": "입력",
+      "submenu": [
+        {
+          "label": "표…"
+        },
+        {
+          "label": "그림…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "쪽 나누기 (한글 표 안의 Ctrl+Enter는 아래에 줄 넣기)",
+          "accelerator": "CmdOrCtrl+Enter",
+          "registerAccelerator": false
+        },
+        {
+          "label": "줄 바꿈",
+          "accelerator": "Shift+Enter",
+          "registerAccelerator": false
+        }
+      ]
+    },
+    {
+      "label": "표",
+      "submenu": [
+        {
+          "label": "위에 줄 넣기"
+        },
+        {
+          "label": "아래에 줄 넣기"
+        },
+        {
+          "label": "왼쪽에 칸 넣기"
+        },
+        {
+          "label": "오른쪽에 칸 넣기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "줄 지우기"
+        },
+        {
+          "label": "칸 지우기"
+        },
+        {
+          "label": "표 지우기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "셀 합치기"
+        },
+        {
+          "label": "셀 나누기"
+        },
+        {
+          "label": "표/셀 속성… (F5로 고른 칸 모두)"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "칸 안 여백 (고른 칸, 없으면 표 전체)",
+          "submenu": [
+            {
+              "label": "기본 (위아래 0.5mm · 좌우 1.8mm)"
+            },
+            {
+              "label": "넉넉하게 (위아래 1.5mm · 좌우 2.5mm)"
+            },
+            {
+              "label": "아주 넉넉하게 (위아래 3mm · 좌우 3.5mm)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "보기",
+      "submenu": [
+        {
+          "label": "이전 편집기로 열기 / rhwp로 열기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "확대",
+          "accelerator": "CmdOrCtrl+="
+        },
+        {
+          "label": "축소",
+          "accelerator": "CmdOrCtrl+-"
+        },
+        {
+          "label": "100%",
+          "accelerator": "CmdOrCtrl+0"
+        },
+        {
+          "label": "폭에 맞추기"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "다음 탭",
+          "accelerator": "Ctrl+Tab"
+        },
+        {
+          "label": "이전 탭",
+          "accelerator": "Ctrl+Shift+Tab"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "togglefullscreen",
+          "label": "전체 화면"
+        }
+      ]
+    },
+    {
+      "label": "윈도우",
+      "role": "window",
+      "submenu": [
+        {
+          "role": "minimize",
+          "label": "최소화"
+        },
+        {
+          "role": "zoom",
+          "label": "확대/축소"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "role": "front",
+          "label": "모두 앞으로 가져오기"
+        }
+      ]
+    },
+    {
+      "label": "AI",
+      "submenu": [
+        {
+          "label": "Claude Desktop에 연결…"
+        },
+        {
+          "label": "Claude Code에 연결…"
+        },
+        {
+          "label": "Claude Code 열기"
+        },
+        {
+          "label": "ChatGPT Desktop에 연결…"
+        },
+        {
+          "label": "Codex에 연결…"
+        },
+        {
+          "label": "Codex 열기"
+        },
+        {
+          "label": "AI가 볼 문서 폴더…"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "AI 활동 기록"
+        },
+        {
+          "type": "separator"
+        },
+        {
+          "label": "Claude Desktop 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "Claude Code 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "ChatGPT Desktop 연결 끊기",
+          "enabled": false
+        },
+        {
+          "label": "Codex 연결 끊기",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "label": "도움말",
+      "role": "help",
+      "submenu": [
+        {
+          "label": "단축키",
+          "accelerator": "CmdOrCtrl+/"
+        },
+        {
+          "label": "사용 라이선스"
+        },
+        {
+          "label": "제3자 라이선스 고지"
+        }
+      ]
+    }
+  ]
+}

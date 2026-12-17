@@ -1,0 +1,52 @@
+diff --git a/npm/editor/transport.js b/npm/editor/transport.js
+index 557d31c..9b24b4d 100644
+--- a/npm/editor/transport.js
++++ b/npm/editor/transport.js
+@@ -41,8 +41,10 @@ function copiedBinary(value) {
+ 
+ function prepareParams(params) {
+   const data = copiedBinary(params?.data);
+-  if (!data) return { params, transfer: [] };
+-  return { params: { ...params, data }, transfer: [data.buffer] };
++  if (data) return { params: { ...params, data }, transfer: [data.buffer] };
++  const nested = copiedBinary(params?.args?.data);
++  if (nested) return { params: { ...params, args: { ...params.args, data: nested } }, transfer: [nested.buffer] };
++  return { params, transfer: [] };
+ }
+ 
+ function isResponseEnvelope(message, legacy, sessionId) {
+diff --git a/rhwp-studio/src/embed/runtime.ts b/rhwp-studio/src/embed/runtime.ts
+index fcbba93..047f25e 100644
+--- a/rhwp-studio/src/embed/runtime.ts
++++ b/rhwp-studio/src/embed/runtime.ts
+@@ -24,6 +24,16 @@ function errorText(error: unknown): string {
+ }
+ 
+ function postPortResponse(port: MessagePort, response: EmbedResponseEnvelope): void {
++  // kodocs export artifact는 takeBytes()로 받은 독립 버퍼를 소유한다.
++  // 100MB가 넘는 문서도 structured clone으로 한 벌 더 만들지 않고 넘긴다.
++  const artifact = response.result;
++  if (artifact && typeof artifact === 'object' && 'bytes' in artifact && artifact.bytes instanceof Uint8Array) {
++    const source = artifact.bytes;
++    const bytes = source.buffer instanceof ArrayBuffer && source.byteOffset === 0 && source.byteLength === source.buffer.byteLength
++      ? source : source.slice();
++    port.postMessage({ ...response, result: { ...artifact, bytes } }, [bytes.buffer]);
++    return;
++  }
+   if (!(response.result instanceof Uint8Array)) {
+     port.postMessage(response);
+     return;
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 99c9d21..6ee1ebd 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2073,7 +2073,8 @@ installEmbedRuntime({
+         }
+         case 'export': return wasm.exportHwpxWithReport();
+         case 'validate': {
+-          const doc = new HwpDocument(new Uint8Array(params.data as ArrayBuffer));
++          const data = params.data instanceof Uint8Array ? params.data : new Uint8Array(params.data as ArrayBuffer);
++          const doc = new HwpDocument(data);
+           try { return { pageCount: doc.pageCount() }; } finally { doc.free(); }
+         }
+         case 'markChanged': documentState.markDirty('host'); return true;

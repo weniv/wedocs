@@ -1,0 +1,257 @@
+diff --git a/rhwp-studio/index.html b/rhwp-studio/index.html
+index c039166..c531e31 100644
+--- a/rhwp-studio/index.html
++++ b/rhwp-studio/index.html
+@@ -13,7 +13,7 @@
+   <script src="/locale-init.js"></script>
+   <link rel="icon" href="/favicon.ico" />
+   <link rel="apple-touch-icon" href="/icons/icon-256.png" />
+-  <title>kodocs 한글 문서</title>
++  <title>wedocs 한글 문서</title>
+   <link rel="stylesheet" href="/src/style.css" />
+ </head>
+ <body>
+diff --git a/rhwp-studio/src/command/commands/format.ts b/rhwp-studio/src/command/commands/format.ts
+index 99fa75d..8ee4444 100644
+--- a/rhwp-studio/src/command/commands/format.ts
++++ b/rhwp-studio/src/command/commands/format.ts
+@@ -253,10 +253,10 @@ export const formatCommands: CommandDef[] = [
+     execute(services) {
+       const ih = services.getInputHandler();
+       if (!ih) return;
+-      const charProps = ih.getCharProperties();
+       // 대화상자 열기 전 선택 범위를 저장 (대화상자 조작 중 선택이 풀릴 수 있음)
+       const savedSel = ih.getSelection();
+-      if (!savedSel) return;
++      // wedocs: 고른 글이 없으면 한글처럼 커서 자리의 모양을 보여 주고, 고친 모양은 다음에 칠 글에 쓴다
++      const charProps = savedSel ? ih.getCharProperties() : ih.getToolbarCharProperties();
+       const dialog = new CharShapeDialog(services.wasm, services.eventBus);
+       dialog.onApply = (mods) => {
+         // fontName → fontId 변환 (WASM parse_char_shape_mods는 fontId만 인식)
+@@ -265,7 +265,8 @@ export const formatCommands: CommandDef[] = [
+           if (fontId >= 0) mods.fontId = fontId;
+           delete mods.fontName;
+         }
+-        ih.applyCharPropsToRange(savedSel.start, savedSel.end, mods);
++        if (savedSel) ih.applyCharPropsToRange(savedSel.start, savedSel.end, mods);
++        else ih.applyToolbarCharProperties(mods);
+       };
+       dialog.onClose = () => ih.focus();
+       dialog.show(charProps);
+diff --git a/rhwp-studio/src/engine/command.ts b/rhwp-studio/src/engine/command.ts
+index 6ec1666..7aa683b 100644
+--- a/rhwp-studio/src/engine/command.ts
++++ b/rhwp-studio/src/engine/command.ts
+@@ -764,8 +764,9 @@ export class InsertTextCommand implements EditCommand {
+     // 연속 위치 확인
+     const expectedOffset = this.position.charOffset + charCount(this.text);
+     if (other.position.charOffset !== expectedOffset) return null;
+-    // 300ms 이내
+-    if (other.timestamp - this.timestamp > 300) return null;
++    // wedocs: 앞 글자와 600ms 안에 이어 친 글은 묶는다 (첫 글자 기준 300ms이면 한 낱말도 중간에서 잘린다).
++    // Word 문서 편집기(prosemirror-history newGroupDelay 600)와 같은 단위다.
++    if (other.timestamp - this.timestamp > 600) return null;
+     // 줄바꿈/탭 포함 시 병합 불가
+     if (other.text.includes('\n') || other.text.includes('\t')) return null;
+     // [#4162] 예약 글자 모양이 다르면 하나의 undo 단위로 묶지 않는다
+@@ -775,7 +776,7 @@ export class InsertTextCommand implements EditCommand {
+     // 병합 전체를 되돌릴 기준이다. 덮어쓴 글자는 입력 순서대로 캐럿 뒤에 이어져 있었다.
+     if (this.fragmentIds.length === 0 && other.fragmentIds.length > 0) return null;
+     const merged = new InsertTextCommand(
+-      this.position, this.text + other.text, this.timestamp, this.charFormat,
++      this.position, this.text + other.text, other.timestamp, this.charFormat,
+       this.replacedText + other.replacedText, [...this.fragmentIds, ...other.fragmentIds],
+     );
+     merged.steps = [...this.steps, ...other.steps];
+diff --git a/rhwp-studio/src/engine/cursor.ts b/rhwp-studio/src/engine/cursor.ts
+index db35d68..85f4178 100644
+--- a/rhwp-studio/src/engine/cursor.ts
++++ b/rhwp-studio/src/engine/cursor.ts
+@@ -1625,6 +1625,48 @@ export class CursorState {
+     this.clearSelection();
+   }
+ 
++  /**
++   * wedocs: 커서 자리의 낱말 또는 문단을 고른다 (두 번·세 번 누르기, 한글·Word와 같다).
++   * 본문과 표 칸의 글만 다룬다. 머리말·각주·글상자는 그대로 둔다.
++   */
++  selectTextUnitAtCaret(unit: 'word' | 'paragraph'): boolean {
++    if (this.isInHeaderFooter() || this.isInFootnote() || this.isInTextBox()) return false;
++    const pos = this.position;
++    try {
++      let length: number;
++      let readText: () => string;
++      if (this.isInCell()) {
++        const sec = pos.sectionIndex, ppi = pos.parentParaIndex!, ci = pos.controlIndex!, cei = pos.cellIndex!;
++        const cellPath = pos.cellPath;
++        const useCellPath = (cellPath?.length ?? 0) > 0;
++        const cpi = useCellPath ? cellPath![cellPath!.length - 1].cellParaIndex : pos.cellParaIndex!;
++        const pathJson = useCellPath ? JSON.stringify(cellPath) : '';
++        length = useCellPath ? this.wasm.getCellParagraphLengthByPath(sec, ppi, pathJson) : this.wasm.getCellParagraphLength(sec, ppi, ci, cei, cpi);
++        readText = () => useCellPath ? this.wasm.getTextInCellByPath(sec, ppi, pathJson, 0, length) : this.wasm.getTextInCell(sec, ppi, ci, cei, cpi, 0, length);
++      } else {
++        length = this.wasm.getParagraphLength(pos.sectionIndex, pos.paragraphIndex);
++        readText = () => this.wasm.getTextRange(pos.sectionIndex, pos.paragraphIndex, 0, length);
++      }
++      let start = 0, end = length;
++      if (unit === 'word') {
++        // charOffset·문단 길이는 유니코드 글자(scalar) 단위다. JS 문자열(UTF-16)이 아니라 글자 배열로 센다.
++        // (이모지·확장 한자가 앞에 있으면 UTF-16 위치가 밀려 엉뚱한 글자를 고르고 지운다)
++        const chars = Array.from(readText()).slice(0, length);
++        if (!chars.length) return false;
++        ({ start, end } = wordRangeAt(chars, pos.charOffset));
++      }
++      if (start === end) return false;
++      this.anchor = { ...pos, charOffset: start };
++      this.position = { ...pos, charOffset: end };
++      this.preferredX = null;
++      this.updateRect();
++      return true;
++    } catch (e) {
++      console.warn('[CursorState] selectTextUnitAtCaret 실패:', e);
++      return false;
++    }
++  }
++
+   expandSelection(): void {
+     this._expandPhase++;
+     const pos = this.position;
+@@ -1634,15 +1676,16 @@ export class CursorState {
+       if (this._expandPhase === 1) {
+         // 단어 선택 — 현재 위치의 단어 범위
+         const paraLen = this.wasm.getParagraphLength(sec, para);
+-        const text = this.wasm.getTextRange(sec, para, 0, paraLen);
+-        const { start, end } = findWordAt(text, pos.charOffset);
++        // wedocs: charOffset은 유니코드 글자 단위라 글자 배열로 센다 (UTF-16 문자열 위치와 섞지 않는다)
++        const chars = Array.from(this.wasm.getTextRange(sec, para, 0, paraLen)).slice(0, paraLen);
++        const { start, end } = chars.length ? wordRangeAt(chars, pos.charOffset) : { start: pos.charOffset, end: pos.charOffset };
+         this.anchor = { ...pos, charOffset: start };
+         this.position = { ...pos, charOffset: end };
+       } else if (this._expandPhase === 2) {
+         // 문장 선택 (#839, 한컴 F3 5단계 정합)
+         const paraLen = this.wasm.getParagraphLength(sec, para);
+-        const text = this.wasm.getTextRange(sec, para, 0, paraLen);
+-        const { start, end } = findSentenceAt(text, pos.charOffset);
++        const chars = Array.from(this.wasm.getTextRange(sec, para, 0, paraLen)).slice(0, paraLen);
++        const { start, end } = findSentenceAt(chars as unknown as string, pos.charOffset);
+         this.anchor = { ...pos, charOffset: start };
+         this.position = { ...pos, charOffset: end };
+       } else if (this._expandPhase === 3) {
+@@ -2534,6 +2577,30 @@ function findWordBoundaryBackward(text: string): number {
+   return i;
+ }
+ 
++// ─── wedocs: 두 번 누르기의 낱말 범위 (글자 배열, 유니코드 글자 단위) ──────────────
++// 0 공백, 1 낱말 글자(모든 문자·숫자·결합 문자: 한글·한자·라틴…), 2 그 밖(문장부호·기호·이모지)
++const unitClass = (ch: string): number => (/\s/u.test(ch) ? 0 : /[\p{L}\p{N}\p{M}_]/u.test(ch) ? 1 : 2);
++// 앞 글자에 붙는 글자: 결합 문자, 변형 선택자(FE0E·FE0F), ZWJ, 피부색 수식자. 앞 글자와 한 덩어리로 센다
++// (❤️ 뒤 낱말을 두 번 누를 때 FE0F를 낱말로 쳐서 함께 지우던 것)
++const joinsPrevious = (ch: string): boolean => /^[\p{M}\u{FE0E}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}]$/u.test(ch);
++
++function wordRangeAt(chars: string[], offset: number): { start: number; end: number } {
++  const kinds: number[] = [];
++  chars.forEach((ch, i) => { kinds.push(i > 0 && joinsPrevious(ch) ? kinds[i - 1] : unitClass(ch)); });
++  // 덩어리의 첫 글자: 앞 글자에 붙는 글자는 덩어리를 가르지 않는다
++  const head = (i: number): number => { while (i > 0 && joinsPrevious(chars[i])) i--; return i; };
++  let at = head(Math.min(Math.max(offset, 0), chars.length - 1));
++  // 낱말 바로 뒤(공백 앞)에 커서가 놓이면 그 낱말을 고른다
++  if (at > 0 && kinds[at] === 0 && kinds[at - 1] !== 0) at = head(at - 1);
++  const kind = kinds[at];
++  let start = at, end = at + 1;
++  while (start > 0 && kinds[start - 1] === kind) start--;
++  while (end < chars.length && kinds[end] === kind) end++;
++  // 덩어리 가운데에서 끝나지 않게: 끝 뒤에 붙는 글자는 이 범위에 넣고, 시작은 덩어리 처음으로
++  while (end < chars.length && joinsPrevious(chars[end])) end++;
++  return { start: head(start), end };
++}
++
+ // ─── 단어 범위 탐색 유틸 (PR #811, F3 단계 1 단어 선택) ──────────────────────────────────
+ 
+ function isWordChar(c: string): boolean {
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+index f932dba..faec837 100644
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -1228,7 +1228,9 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
+   // ─── F3 선택 영역 확장 (#220) ──────────────────────────
+   if (e.key === 'F3') {
+     e.preventDefault();
+-    if (!this.cursor.isInBlockSelectionMode()) {
++    // wedocs: 고른 범위가 사라졌으면(글을 쳤거나 커서를 옮김) 단계를 처음(낱말)부터 다시 센다.
++    // 상류는 블록 모드가 이어져, 다른 문단에서 F3 두 번이 구역 전체를 골랐다
++    if (!this.cursor.isInBlockSelectionMode() || !this.cursor.hasSelection()) {
+       this.cursor.enterBlockSelectionMode();
+     }
+     this.cursor.expandSelection();
+diff --git a/rhwp-studio/src/engine/input-handler-mouse.ts b/rhwp-studio/src/engine/input-handler-mouse.ts
+index 673a8a4..6027e37 100644
+--- a/rhwp-studio/src/engine/input-handler-mouse.ts
++++ b/rhwp-studio/src/engine/input-handler-mouse.ts
+@@ -2088,6 +2088,11 @@ function finishMouseUp(this: any, _e: MouseEvent): void {
+   // 결함 발동.
+   this.updateCaret(true);
+ 
++  // wedocs: 두 번 누르면 낱말, 세 번 누르면 문단을 고른다 (끌어서 고른 범위가 없을 때만)
++  if (_e.detail >= 2 && _e.button === 0 && !this.cursor.hasSelection() && this.cursor.selectTextUnitAtCaret(_e.detail >= 3 ? 'paragraph' : 'word')) {
++    this.updateSelection();
++    this.updateCaret(true);
++  }
+ }
+ 
+ 
+diff --git a/rhwp-studio/src/i18n/locales/ko.ts b/rhwp-studio/src/i18n/locales/ko.ts
+index 9cd960d..e69333e 100644
+--- a/rhwp-studio/src/i18n/locales/ko.ts
++++ b/rhwp-studio/src/i18n/locales/ko.ts
+@@ -1930,7 +1930,7 @@ const catalog = {
+   "ui.sbZoomOut.tooltip": "축소",
+   "ui.sbZoomRange.ariaLabel": "화면 확대/축소 배율",
+   "ui.scrollContainer.ariaLabel": "문서 페이지",
+-  "ui.studioHeader.srLabel": "kodocs 한글 문서 편집기",
++  "ui.studioHeader.srLabel": "wedocs 한글 문서 편집기",
+   "ui.styleBar.fieldLabel.x76905b": "크기",
+   "ui.styleBar.fieldLabel.x7c16df": "글꼴",
+   "ui.styleBar.fieldLabel.x9c591b": "스타일",
+diff --git a/rhwp-studio/src/ui/context-menu.ts b/rhwp-studio/src/ui/context-menu.ts
+index 5e103da..17e53ec 100644
+--- a/rhwp-studio/src/ui/context-menu.ts
++++ b/rhwp-studio/src/ui/context-menu.ts
+@@ -32,7 +32,9 @@ export class ContextMenu {
+ 
+     // kodocs에서는 자주 쓰는 편집·표 명령만 보인다. 명령과 단축키는 그대로 둔다.
+     if (document.documentElement.classList.contains('kodocs-shell')) {
+-      const common = new Set(['edit:cut', 'edit:copy', 'edit:paste', 'format:char-shape', 'format:para-shape',
++      const common = new Set(['edit:cut', 'edit:copy', 'edit:paste', 'edit:format-copy', 'edit:format-paste',
++        'format:char-shape', 'format:para-shape', 'format:para-num-shape',
++        'table:border-each', 'table:border-one', 'table:cell-height-equal', 'table:cell-width-equal',
+         'format:object-properties', 'insert:picture-props', 'insert:picture-delete',
+         'table:insert-row-col', 'table:delete-row-col', 'table:insert-row-above', 'table:insert-row-below', 'table:insert-col-left',
+         'table:insert-col-right', 'table:delete-row', 'table:delete-col', 'table:delete', 'table:cell-merge',
+diff --git a/rhwp-studio/src/ui/document-title.ts b/rhwp-studio/src/ui/document-title.ts
+index 9d8f43f..94befb0 100644
+--- a/rhwp-studio/src/ui/document-title.ts
++++ b/rhwp-studio/src/ui/document-title.ts
+@@ -13,8 +13,8 @@ export function installDocumentTitle(
+   );
+   const update = () => {
+     document.title = bridge.hasLoadedDocument()
+-      ? (appModes.matches ? bridge.fileName : `${bridge.fileName} - kodocs 한글 문서`)
+-      : 'kodocs 한글 문서';
++      ? (appModes.matches ? bridge.fileName : `${bridge.fileName} - wedocs 한글 문서`)
++      : 'wedocs 한글 문서';
+   };
+   bridge.onFileNameChanged = update;
+   appModes.addEventListener('change', update);
+diff --git a/rhwp-studio/src/ui/para-shape-dialog.ts b/rhwp-studio/src/ui/para-shape-dialog.ts
+index 3254776..009b39b 100644
+--- a/rhwp-studio/src/ui/para-shape-dialog.ts
++++ b/rhwp-studio/src/ui/para-shape-dialog.ts
+@@ -161,6 +161,8 @@ export class ParaShapeDialog {
+     this.populateFromProps();
+     this.switchTab(0);
+     document.body.appendChild(this.overlay);
++    // wedocs: 초점이 창 안에 있어야 Esc로 닫고 Tab으로 칸을 옮긴다 (글자 모양 창과 같게)
++    setTimeout(() => (this.overlay.querySelector('.dialog-tab-panel.active input, .dialog-tab-panel.active select') as HTMLElement | null)?.focus(), 50);
+   }
+ 
+   hide(): void {

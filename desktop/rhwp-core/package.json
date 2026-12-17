@@ -1,0 +1,28 @@
+{
+  "name": "@rhwp/core",
+  "version": "0.8.7-wenote.8",
+  "private": true,
+  "description": "wenote kodocs bundled rhwp core",
+  "type": "module",
+  "main": "rhwp.js",
+  "types": "rhwp.d.ts",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/edwardkim/rhwp.git"
+  },
+  "files": [
+    "rhwp.js",
+    "rhwp.d.ts",
+    "rhwp_bg.wasm",
+    "rhwp_bg.wasm.d.ts",
+    "LICENSE",
+    "README.md",
+    "build.json"
+  ],
+  "wenote": {
+    "upstreamVersion": "0.8.7",
+    "upstreamCommit": "1a76570e833917d15817415a53c09ad61ab3203f",
+    "buildManifest": "build.json"
+  }
+}

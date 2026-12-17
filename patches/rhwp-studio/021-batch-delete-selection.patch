@@ -1,0 +1,22 @@
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index cad860c..7abbce0 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -2920,7 +2920,7 @@ export class InputHandler {
+         && (t.sec < sel.end.sectionIndex || (t.sec === sel.end.sectionIndex
+           && (t.para < sel.end.paragraphIndex || (t.para === sel.end.paragraphIndex && t.off < sel.end.charOffset)))))
+       : [];
+-    const deleteWithTables = (wasm: WasmBridge): DocumentPosition => {
++    const deleteWithTables = (wasm: WasmBridge): DocumentPosition => wasm.runInBatch(() => {
+       const before = wasm.getParagraphLength(sel.end.sectionIndex, sel.end.paragraphIndex);
+       for (const t of [...tables].sort((a, b) => b.sec - a.sec || b.para - a.para || b.ci - a.ci)) {
+         wasm.deleteTableControl(t.sec, t.para, t.ci);
+@@ -2929,7 +2929,7 @@ export class InputHandler {
+       wasm.deleteRange(sel.start.sectionIndex, sel.start.paragraphIndex, sel.start.charOffset,
+         sel.end.paragraphIndex, Math.max(0, sel.end.charOffset - (before - after)));
+       return { ...sel.start };
+-    };
++    });
+     if (tables.length && options?.deferRecord) {
+       this.cursor.clearSelection();
+       this.cursor.moveTo(deleteWithTables(this.wasm));

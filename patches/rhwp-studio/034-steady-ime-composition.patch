@@ -1,0 +1,83 @@
+diff --git a/rhwp-studio/src/engine/caret-renderer.ts b/rhwp-studio/src/engine/caret-renderer.ts
+index ec27dbc..a348425 100644
+--- a/rhwp-studio/src/engine/caret-renderer.ts
++++ b/rhwp-studio/src/engine/caret-renderer.ts
+@@ -21,12 +21,16 @@ export class CaretRenderer {
+     this.caretEl.style.cssText =
+       'position:absolute;width:2px;background:#000;pointer-events:none;z-index:10;display:none;';
+ 
+-    // IME 조합 오버레이 (블랙박스 + 흰색 글자)
++    // IME 조합 오버레이: 반투명 상자만 그린다.
++    // [wedocs] 조합 중인 글자는 이미 문서에 들어가 Canvas에 그려진다. 상자 안에 DOM 글자를
++    // 따로 그리고 깜박이면, 상자가 보일 때(줄 높이 기준 글자)와 숨을 때(Canvas 글자)의 크기·
++    // 글꼴이 달라 글자가 작아졌다 커지는 것처럼 보였다. 상자는 깜박이지 않고 글자는 Canvas 것을 비춘다.
+     this.compEl = document.createElement('div');
+     this.compEl.className = 'caret-composition';
++    this.compEl.setAttribute('aria-hidden', 'true');
+     this.compEl.style.cssText =
+-      'position:absolute;background:#000;color:#fff;pointer-events:none;z-index:10;display:none;' +
+-      'line-height:1;overflow:hidden;white-space:pre;text-align:center;box-sizing:border-box;';
++      'position:absolute;background:rgba(0,0,0,0.28);pointer-events:none;z-index:10;display:none;' +
++      'box-sizing:border-box;';
+ 
+     // scroll-content 안에 배치 (스크롤과 함께 이동)
+     const scrollContent = container.querySelector('#scroll-content');
+@@ -100,11 +104,12 @@ export class CaretRenderer {
+   }
+ 
+   /** IME 조합 오버레이를 표시한다 */
+-  showComposition(startRect: CursorRect, charWidth: number, zoom: number, text: string, fontFamily: string): void {
++  showComposition(startRect: CursorRect, charWidth: number, zoom: number, _text: string, _fontFamily: string): void {
+     this.ensureAttached();
+     this.isCompMode = true;
+ 
+-    // 일반 캐럿 숨기기
++    // 일반 캐럿 숨기기 (일반 캐럿의 깜박임 타이머도 멈춘다)
++    this.stopBlink();
+     this.caretEl.style.display = 'none';
+ 
+     const { pageIndex } = startRect;
+@@ -122,14 +127,9 @@ export class CaretRenderer {
+     this.compEl.style.top = `${top}px`;
+     this.compEl.style.width = `${w}px`;
+     this.compEl.style.height = `${h}px`;
+-    this.compEl.style.fontSize = `${box.h * 0.85 * zoom}px`;
+-    this.compEl.style.fontFamily = fontFamily || 'sans-serif';
+-    this.compEl.style.lineHeight = `${h}px`;
+-    this.compEl.textContent = text;
+     this.compEl.style.display = 'block';
+     this.compEl.style.opacity = '1';
+     this.visible = true;
+-    this.startBlink();
+   }
+ 
+   /** IME 조합 오버레이를 숨기고 일반 캐럿으로 복귀한다 */
+@@ -196,7 +196,12 @@ export class CaretRenderer {
+   private startBlink(): void {
+     this.stopBlink();
+     this.visible = true;
+-    const target = this.isCompMode ? this.compEl : this.caretEl;
++    // [wedocs] 조합 상자는 깜박이지 않는다 (위 compEl 설명 참고)
++    if (this.isCompMode) {
++      this.compEl.style.opacity = '1';
++      return;
++    }
++    const target = this.caretEl;
+     target.style.opacity = '1';
+     this.blinkTimer = window.setInterval(() => {
+       this.visible = !this.visible;
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index 562cf80..98ae029 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -63,7 +63,9 @@
+ .kodocs-shell ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--grayLv2); background-clip: padding-box; }
+ .kodocs-shell ::-webkit-scrollbar-track { background: transparent; }
+ .kodocs-shell ::selection { background: var(--selection-fill); }
+-.kodocs-shell :is(.caret, .caret-composition) { background: var(--primary) !important; }
++.kodocs-shell .caret { background: var(--primary) !important; }
++/* 조합 중인 글자는 Canvas 글자가 비치도록 옅은 파랑 상자만 (깜박이지 않음) */
++.kodocs-shell .caret-composition { background: #2e6ff247 !important; }
+ .kodocs-shell .selection-highlight { background: #2e6ff229 !important; }
+ .kodocs-shell #scroll-container { background: var(--desk); }
+ .kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { box-shadow: none; outline: 1px solid var(--grayLv2); }

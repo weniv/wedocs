@@ -1,0 +1,14 @@
+diff --git a/rhwp-studio/src/engine/input-handler-mouse.ts b/rhwp-studio/src/engine/input-handler-mouse.ts
+index a615c7c..673a8a4 100644
+--- a/rhwp-studio/src/engine/input-handler-mouse.ts
++++ b/rhwp-studio/src/engine/input-handler-mouse.ts
+@@ -2051,6 +2051,9 @@ function finishMouseUp(this: any, _e: MouseEvent): void {
+   }
+ 
+   if (!this.isDragging) return;
++  // 마지막 화면 갱신 전에 손을 놓아도 끝점을 잃지 않는다.
++  this.updateTextSelectionDragPointer(_e);
++  this.updateTextSelectionDragFromPointer();
+   this.stopTextSelectionDrag();
+   if (this.dragRafId) {
+     cancelAnimationFrame(this.dragRafId);

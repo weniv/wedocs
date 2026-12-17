@@ -1,0 +1,113 @@
+diff --git a/npm/editor/index.js b/npm/editor/index.js
+index 82e6a05..b216776 100644
+--- a/npm/editor/index.js
++++ b/npm/editor/index.js
+@@ -125,6 +125,7 @@ export class RhwpEditor {
+   // kodocs의 저장 검사·변경 번호·화면 자리. 기존 RPC와 같은 채널을 쓴다.
+   kodocs(operation, args = {}) { return this._request('kodocs', { operation, args }); }
+   onStateChanged(listener) { return this._transport.on('kodocsStateChanged', listener); }
++  onHostCommand(listener) { return this._transport.on('kodocsHostCommand', listener); }
+ 
+   /** WASM 초기화 완료 대기 @internal */
+   async _waitReady() {
+diff --git a/rhwp-studio/src/embed/runtime.ts b/rhwp-studio/src/embed/runtime.ts
+index 047f25e..4fbd0dc 100644
+--- a/rhwp-studio/src/embed/runtime.ts
++++ b/rhwp-studio/src/embed/runtime.ts
+@@ -16,6 +16,7 @@ interface EmbedRuntimeOptions {
+   parentWindow: Window;
+   handlers: EmbedRpcHandlers;
+   subscribeStateChanged?: (listener: () => void) => () => void;
++  subscribeHostCommand?: (listener: (command: 'edit:undo' | 'edit:redo') => void) => () => void;
+   subscribeDocumentChanged?: (listener: (payload: unknown) => void) => () => void;
+ }
+ 
+@@ -217,8 +218,12 @@ export function installEmbedRuntime(options: EmbedRuntimeOptions): () => void {
+         port.postMessage({ type: 'rhwp-event', version: EMBED_PROTOCOL_VERSION,
+           sessionId, event: 'kodocsStateChanged', payload: null });
+       });
++      const offHostCommand = options.subscribeHostCommand?.((command) => {
++        port.postMessage({ type: 'rhwp-event', version: EMBED_PROTOCOL_VERSION,
++          sessionId, event: 'kodocsHostCommand', payload: { command } });
++      });
+       binding = { origin: event.origin, sessionId, port,
+-        offDocumentChanged: () => { offDocumentChanged(); offStateChanged?.(); } };
++        offDocumentChanged: () => { offDocumentChanged(); offStateChanged?.(); offHostCommand?.(); } };
+       return;
+     }
+     if (binding) return;
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 6ee1ebd..05cbaff 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -229,6 +229,9 @@ if (chromeModeRequest.unsupportedReason) {
+ 
+ // ─── 커맨드 시스템 ─────────────────────────────
+ const registry = new CommandRegistry();
++type KodocsHistoryCommand = 'edit:undo' | 'edit:redo';
++const kodocsHostHistory = { enabled: false, canUndo: false, canRedo: false };
++const kodocsHistoryListeners = new Set<(command: KodocsHistoryCommand) => void>();
+ 
+ function getContext(): EditorContext {
+   const hasDoc = wasm.pageCount > 0;
+@@ -343,7 +346,20 @@ registry.registerAll(
+ );
+ registry.registerAll(
+   chromeMode === 'embed'
+-    ? editCommands.filter((cmd) => !EMBED_HIDDEN_EDIT_COMMAND_IDS.includes(cmd.id))
++    ? editCommands.filter((cmd) => !EMBED_HIDDEN_EDIT_COMMAND_IDS.includes(cmd.id)).map((cmd) => {
++      const command = cmd.id === 'edit:undo' ? 'edit:undo' : cmd.id === 'edit:redo' ? 'edit:redo' : null;
++      if (!command) return cmd;
++      return { ...cmd,
++        canExecute: (ctx: EditorContext) => kodocsHostHistory.enabled
++          ? ctx.hasDocument && (command === 'edit:undo' ? ctx.canUndo || kodocsHostHistory.canUndo : ctx.canRedo || kodocsHostHistory.canRedo)
++          : !cmd.canExecute || cmd.canExecute(ctx),
++        execute: (services: CommandServices, params?: Record<string, unknown>) => {
++          // 호스트의 native undo RPC는 다시 호스트로 보내지 않는다.
++          if (!kodocsHostHistory.enabled || params?.kodocsNative === true) { cmd.execute(services, params); return; }
++          for (const listener of kodocsHistoryListeners) listener(command);
++        },
++      };
++    })
+     : editCommands,
+ );
+ registry.registerAll(viewCommands);
+@@ -2020,6 +2036,10 @@ const checkKodocsVersion = (expected: unknown) => {
+ installEmbedRuntime({
+   hostWindow: window,
+   parentWindow: window.parent,
++  subscribeHostCommand: (listener) => {
++    kodocsHistoryListeners.add(listener);
++    return () => kodocsHistoryListeners.delete(listener);
++  },
+   subscribeDocumentChanged: (listener) => eventBus.on('document-agent-changed', listener),
+   subscribeStateChanged: (listener) => {
+     let queued = false, active = true;
+@@ -2036,6 +2056,13 @@ installEmbedRuntime({
+       await initPromise;
+       const vm = canvasView?.getViewportManager();
+       switch (operation) {
++        case 'hostHistory': {
++          kodocsHostHistory.enabled = params.enabled === true;
++          kodocsHostHistory.canUndo = params.canUndo === true;
++          kodocsHostHistory.canRedo = params.canRedo === true;
++          eventBus.emit('command-state-changed');
++          return true;
++        }
+         case 'state': return { ...documentAgent?.getDocumentVersion(),
+           canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false,
+           historySessions: true, composing: inputHandler?.isComposingText() ?? false };
+diff --git a/rhwp-studio/src/ui/menu-bar.ts b/rhwp-studio/src/ui/menu-bar.ts
+index 705c299..9f26b72 100644
+--- a/rhwp-studio/src/ui/menu-bar.ts
++++ b/rhwp-studio/src/ui/menu-bar.ts
+@@ -38,6 +38,9 @@ export class MenuBar {
+     this.setupItemClicks();
+     this.setupOutsideClose();
+     this.setupKeyboardClose();
++    this.eventBus.on('command-state-changed', () => {
++      if (this.openMenu) this.updateMenuStates(this.openMenu);
++    });
+   }
+ 
+   /** 메뉴 타이틀 클릭 → 드롭다운 토글 */

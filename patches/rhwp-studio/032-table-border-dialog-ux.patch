@@ -1,0 +1,1003 @@
+diff --git a/rhwp-studio/src/styles/table-cell-props.css b/rhwp-studio/src/styles/table-cell-props.css
+index 8cbf338..6e8acb5 100644
+--- a/rhwp-studio/src/styles/table-cell-props.css
++++ b/rhwp-studio/src/styles/table-cell-props.css
+@@ -339,3 +339,48 @@
+   opacity: 0.5;
+   pointer-events: none;
+ }
++
++/* [wedocs] 테두리 고르기: 미리 보기 둘레의 위·아래·왼쪽·오른쪽·모두 단추에 이름을 쓰고,
++   선이 있는 변의 단추는 눌린 모양으로 보인다. */
++.tcp-border-preview-wrap.tcp-border-side-picker {
++  grid-template-columns: 46px 1fr 46px;
++  grid-template-rows: 24px 1fr 24px;
++  gap: 4px;
++  width: 240px;
++  height: 160px;
++}
++
++.tcp-border-side-picker .tcp-dir-btn {
++  width: auto;
++  min-width: 46px;
++  height: 24px;
++  padding: 0 6px;
++  font-size: var(--font-size-xs, 11px);
++  font-weight: normal;
++  color: var(--color-text);
++  white-space: nowrap;
++}
++
++.tcp-border-side-picker .tcp-dir-top,
++.tcp-border-side-picker .tcp-dir-bottom {
++  min-width: 64px;
++}
++
++.tcp-border-side-picker .tcp-dir-left,
++.tcp-border-side-picker .tcp-dir-right {
++  align-self: center;
++}
++
++.tcp-border-side-picker .tcp-dir-btn.active,
++.tcp-border-side-picker .tcp-dir-btn[aria-pressed="true"] {
++  background: var(--color-accent-bg);
++  border-color: var(--color-primary);
++  color: var(--color-primary-dark);
++  font-weight: bold;
++  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
++}
++
++.tcp-border-side-picker .tcp-dir-btn:focus-visible {
++  outline: 2px solid var(--color-primary);
++  outline-offset: 1px;
++}
+diff --git a/rhwp-studio/src/ui/border-side-picker.ts b/rhwp-studio/src/ui/border-side-picker.ts
+new file mode 100644
+index 0000000..31fcf4b
+--- /dev/null
++++ b/rhwp-studio/src/ui/border-side-picker.ts
+@@ -0,0 +1,230 @@
++/**
++ * [wedocs] 표/셀 속성 창과 셀 테두리/배경 창이 함께 쓰는 테두리 고르기.
++ *
++ * 한글의 테두리 탭처럼 미리 보기 둘레에 위·아래·왼쪽·오른쪽·모두 단추를 두고,
++ * 선이 있는 변의 단추는 눌린 모양으로 보인다. 단추를 누르면 그 변에 지금 고른
++ * 선 모양(종류·굵기·색)을 그리고, 이미 같은 선이 있는 변을 다시 누르면 선을 없앤다.
++ * "선 모양 바로 적용"을 켜 두면 종류·굵기·색을 바꿀 때 선이 있는 변에 곧바로 준다.
++ * 미리 보기는 각 변을 그 변의 실제 굵기 차례대로 굵게 그린다.
++ */
++
++export type BorderEdit = { type: number; width: number; color: string };
++
++/** HWP 테두리 굵기 번호(0~15)의 mm 값. 대각선 굵기와 같은 표다. */
++export const BORDER_WIDTH_MM = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
++
++/** 선 종류 격자에 있는 종류(0 없음 … 8 이중 실선). 격자 차례와 같다. */
++export const BORDER_GRID_TYPES = [0, 1, 2, 3, 4, 5, 6, 8];
++
++/** 굵기 상자를 0.1mm~5.0mm 전체로 채운다. 칸의 굵기가 0.5mm 이상이어도 그대로 보이게 한다. */
++export function fillBorderWidthSelect(select: HTMLSelectElement): void {
++  select.textContent = '';
++  BORDER_WIDTH_MM.forEach((mm, i) => {
++    const opt = document.createElement('option');
++    opt.value = String(i);
++    opt.textContent = `${mm % 1 === 0 ? mm.toFixed(1) : String(mm)}mm`;
++    select.appendChild(opt);
++  });
++}
++
++/**
++ * 미리 보기 선 굵기(SVG 단위). 실제 mm 비율대로면 0.1~0.4mm가 모두 머리카락 굵기라
++ * 구별되지 않으므로, 굵기 번호마다 조금씩 굵어지게 하고 1mm 넘는 선은 mm에 맞춘다.
++ */
++export function borderPreviewStrokeWidth(widthIndex: number): number {
++  const idx = Math.max(0, Math.min(BORDER_WIDTH_MM.length - 1, Number.isFinite(widthIndex) ? widthIndex : 0));
++  return Math.min(8, Math.max(0.6 + idx * 0.25, BORDER_WIDTH_MM[idx] * 3));
++}
++
++const SIDE_DEFS = [
++  { dir: 2, name: '위', cls: 'tcp-dir-top' },
++  { dir: 0, name: '왼쪽', cls: 'tcp-dir-left' },
++  { dir: 1, name: '오른쪽', cls: 'tcp-dir-right' },
++  { dir: 3, name: '아래', cls: 'tcp-dir-bottom' },
++] as const;
++
++const DASH: Record<number, string> = { 2: '6,3', 3: '2,2', 4: '8,3,2,3', 5: '8,3,2,3,2,3', 6: '12,3' };
++
++function sameLine(a: BorderEdit, b: BorderEdit): boolean {
++  return a.type === b.type && a.width === b.width && a.color.toLowerCase() === b.color.toLowerCase();
++}
++
++export interface BorderSidePickerOptions {
++  /** 지금 고른 선 모양 */
++  current: () => BorderEdit;
++  /** 네 변(왼쪽·오른쪽·위·아래 차례)을 바꾼 뒤 부른다. */
++  onChange?: () => void;
++}
++
++export class BorderSidePicker {
++  readonly element: HTMLDivElement;
++  readonly svg: SVGSVGElement;
++  /** 왼쪽·오른쪽·위·아래 */
++  edits: BorderEdit[] = [0, 1, 2, 3].map(() => ({ type: 1, width: 0, color: '#000000' }));
++  private sideBtns = new Map<number, HTMLButtonElement>();
++  private allBtn: HTMLButtonElement;
++
++  constructor(private opts: BorderSidePickerOptions) {
++    this.element = document.createElement('div');
++    this.element.className = 'tcp-border-preview-wrap tcp-border-side-picker';
++    this.element.setAttribute('role', 'group');
++    this.element.setAttribute('aria-label', '테두리를 줄 변');
++
++    this.allBtn = this.makeButton('모두', 'tcp-dir-all', '네 변 모두에 지금 선 모양을 그려요. 다시 누르면 네 변의 선을 없애요.');
++    this.allBtn.addEventListener('click', () => this.toggleAll());
++    this.element.appendChild(this.allBtn);
++
++    this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
++    this.svg.classList.add('tcp-border-preview-svg');
++    this.svg.setAttribute('viewBox', '0 0 120 100');
++    this.svg.setAttribute('aria-hidden', 'true');
++
++    for (const def of SIDE_DEFS) {
++      const btn = this.makeButton(def.name, def.cls, `${def.name} 테두리에 지금 선 모양을 그려요. 다시 누르면 선을 없애요.`);
++      btn.dataset.side = String(def.dir);
++      btn.addEventListener('click', () => this.toggleSide(def.dir));
++      this.sideBtns.set(def.dir, btn);
++      this.element.appendChild(btn);
++      if (def.dir === 0) this.element.appendChild(this.svg);
++    }
++    this.refresh();
++  }
++
++  private makeButton(text: string, cls: string, title: string): HTMLButtonElement {
++    const btn = document.createElement('button');
++    btn.type = 'button';
++    btn.className = `tcp-dir-btn ${cls}`;
++    btn.textContent = text;
++    btn.title = title;
++    btn.setAttribute('aria-pressed', 'false');
++    return btn;
++  }
++
++  setEdits(edits: BorderEdit[]): void {
++    this.edits = edits.map((e) => ({ ...e }));
++    this.refresh();
++  }
++
++  /** 한 변에 지금 선 모양을 그린다. 이미 같은 선이면 없앤다. */
++  toggleSide(dir: number): void {
++    const cur = this.opts.current();
++    const edit = this.edits[dir];
++    this.edits[dir] = edit.type !== 0 && sameLine(edit, cur) ? { ...cur, type: 0 } : { ...cur };
++    this.changed();
++  }
++
++  /** 네 변 모두. 네 변이 모두 지금 선 모양이면 모두 없앤다. */
++  toggleAll(): void {
++    const cur = this.opts.current();
++    const allSame = this.edits.every((e) => e.type !== 0 && sameLine(e, cur));
++    this.edits = [0, 1, 2, 3].map(() => (allSame ? { ...cur, type: 0 } : { ...cur }));
++    this.changed();
++  }
++
++  /** "선 모양 바로 적용": 선이 있는 변에 지금 선 모양을 준다. 선을 '없음'으로 고르면 그 변들의 선을 없앤다. */
++  applyToDrawnSides(): void {
++    const cur = this.opts.current();
++    let any = false;
++    this.edits = this.edits.map((e) => {
++      if (e.type === 0) return e;
++      any = true;
++      return { ...cur };
++    });
++    if (any) this.changed();
++  }
++
++  /** 대표 선: 선이 있는 첫 변(위·아래·왼쪽·오른쪽 차례). 없으면 null. */
++  representative(): BorderEdit | null {
++    for (const dir of [2, 3, 0, 1]) if (this.edits[dir]?.type !== 0) return this.edits[dir];
++    return null;
++  }
++
++  private changed(): void {
++    this.refresh();
++    this.opts.onChange?.();
++  }
++
++  refresh(): void {
++    for (const [dir, btn] of this.sideBtns) {
++      const on = this.edits[dir]?.type !== 0;
++      btn.classList.toggle('active', on);
++      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
++    }
++    const all = this.edits.every((e) => e.type !== 0);
++    this.allBtn.classList.toggle('active', all);
++    this.allBtn.setAttribute('aria-pressed', all ? 'true' : 'false');
++    drawBorderPreview(this.svg, this.edits);
++  }
++}
++
++/** 미리 보기 상자에 네 변을 그린다(왼쪽·오른쪽·위·아래 차례). */
++export function drawBorderPreview(svg: SVGSVGElement, edits: BorderEdit[]): void {
++  while (svg.firstChild) svg.removeChild(svg.firstChild);
++  const ns = 'http://www.w3.org/2000/svg';
++  const bg = document.createElementNS(ns, 'rect');
++  bg.setAttribute('x', '0'); bg.setAttribute('y', '0');
++  bg.setAttribute('width', '120'); bg.setAttribute('height', '100');
++  bg.style.setProperty('fill', 'var(--doc-paper)');
++  svg.appendChild(bg);
++
++  // 칸 안 글줄 자리: 어느 쪽이 칸 안인지 알 수 있게 옅게 그린다.
++  for (const y of [34, 50, 66]) {
++    const l = document.createElementNS(ns, 'line');
++    l.setAttribute('x1', '30'); l.setAttribute('y1', String(y));
++    l.setAttribute('x2', y === 66 ? '70' : '90'); l.setAttribute('y2', String(y));
++    l.style.setProperty('stroke', 'var(--ui-border-light)');
++    l.setAttribute('stroke-width', '2');
++    svg.appendChild(l);
++  }
++
++  const line = (x1: number, y1: number, x2: number, y2: number, color: string, width: number, dash?: string) => {
++    const l = document.createElementNS(ns, 'line');
++    l.setAttribute('x1', String(x1)); l.setAttribute('y1', String(y1));
++    l.setAttribute('x2', String(x2)); l.setAttribute('y2', String(y2));
++    l.setAttribute('stroke', color); l.setAttribute('stroke-width', String(width));
++    l.setAttribute('stroke-linecap', 'square');
++    if (dash) l.setAttribute('stroke-dasharray', dash);
++    svg.appendChild(l);
++  };
++
++  // 변은 상자 안쪽 12단위 자리에 그려 굵은 선도 잘리지 않게 한다.
++  const m = 12;
++  const sides: [number, number, number, number, number, number][] = [
++    // x1, y1, x2, y2, 안쪽 방향 x, 안쪽 방향 y
++    [m, m, m, 100 - m, 1, 0],
++    [120 - m, m, 120 - m, 100 - m, -1, 0],
++    [m, m, 120 - m, m, 0, 1],
++    [m, 100 - m, 120 - m, 100 - m, 0, -1],
++  ];
++  sides.forEach(([x1, y1, x2, y2, nx, ny], i) => {
++    const b = edits[i];
++    if (!b) return;
++    if (b.type === 0) {
++      // 선이 없는 변은 옅은 점선으로 자리만 보인다.
++      const l = document.createElementNS(ns, 'line');
++      l.setAttribute('x1', String(x1)); l.setAttribute('y1', String(y1));
++      l.setAttribute('x2', String(x2)); l.setAttribute('y2', String(y2));
++      l.style.setProperty('stroke', 'var(--ui-border-light)');
++      l.setAttribute('stroke-width', '0.8');
++      l.setAttribute('stroke-dasharray', '3,2');
++      svg.appendChild(l);
++      return;
++    }
++    const w = borderPreviewStrokeWidth(b.width);
++    const off = (d: number): [number, number, number, number] => [x1 + nx * d, y1 + ny * d, x2 + nx * d, y2 + ny * d];
++    const thin = Math.max(0.6, w * 0.35);
++    const thick = Math.max(1.2, w * 0.7);
++    const gap = Math.max(2, w * 0.6);
++    if (b.type === 8) {
++      line(...off(-gap / 2), b.color, thin); line(...off(gap / 2), b.color, thin);
++    } else if (b.type === 9) {
++      line(...off(-gap / 2), b.color, thin); line(...off(gap / 2), b.color, thick);
++    } else if (b.type === 10) {
++      line(...off(-gap / 2), b.color, thick); line(...off(gap / 2), b.color, thin);
++    } else if (b.type === 11) {
++      line(...off(-gap), b.color, thin); line(...off(0), b.color, thick); line(...off(gap), b.color, thin);
++    } else {
++      line(x1, y1, x2, y2, b.color, w, DASH[b.type]);
++    }
++  });
++}
+diff --git a/rhwp-studio/src/ui/cell-border-bg-dialog.ts b/rhwp-studio/src/ui/cell-border-bg-dialog.ts
+index 3f4660e..cb92d4a 100644
+--- a/rhwp-studio/src/ui/cell-border-bg-dialog.ts
++++ b/rhwp-studio/src/ui/cell-border-bg-dialog.ts
+@@ -9,6 +9,8 @@ import type { CommandServices } from '@/command/types';
+ 
+ import { t as i18nText } from '../i18n/index.ts';
+ import { t } from '@/i18n/index.ts';
++import { BorderSidePicker, BORDER_GRID_TYPES, fillBorderWidthSelect } from './border-side-picker';
++import type { BorderEdit } from './border-side-picker';
+ const HWPUNIT_PER_MM = 7200 / 25.4;
+ 
+ function hwp16ToMm(hu: number): number {
+@@ -20,7 +22,6 @@ function mmToHwp16(mm: number): number {
+ }
+ 
+ const DOC_PAPER_COLOR = 'var(--doc-paper)';
+-const PREVIEW_GUIDE_STROKE = 'var(--ui-border-light)';
+ const LINE_SAMPLE_STROKE = 'currentColor';
+ const DIAGONAL_LINE_TYPE_OPTIONS: string[][] = [
+   ['0', t('option.diagonalLineTypeOptions.0')],
+@@ -101,13 +102,8 @@ export class CellBorderBgDialog extends ModalDialog {
+   private borderSelectedLineType = 1;
+   private borderWidthSelect!: HTMLSelectElement;
+   private borderColorInput!: HTMLInputElement;
+-  private borderPreviewSvg!: SVGSVGElement;
+-  private borderEdits: { type: number; width: number; color: string }[] = [
+-    { type: 1, width: 0, color: '#000000' },
+-    { type: 1, width: 0, color: '#000000' },
+-    { type: 1, width: 0, color: '#000000' },
+-    { type: 1, width: 0, color: '#000000' },
+-  ];
++  /** [wedocs] 미리 보기와 위·아래·왼쪽·오른쪽·모두 단추. 네 변 편집 상태(edits)도 여기 있다. */
++  private borderPicker!: BorderSidePicker;
+   private borderApplyImmediateCheck!: HTMLInputElement;
+   private borderScopeRadios!: HTMLInputElement[];
+ 
+@@ -270,6 +266,7 @@ export class CellBorderBgDialog extends ModalDialog {
+           el.classList.remove('active'));
+         item.classList.add('active');
+         this.borderSelectedLineType = def.type;
++        this.applyImmediateIfOn();
+       });
+       this.borderLineTypeGrid.appendChild(item);
+     });
+@@ -282,11 +279,9 @@ export class CellBorderBgDialog extends ModalDialog {
+     widthRow.appendChild(this.label(i18nText('dialog.cellBorderBg.label.label')));
+     this.borderWidthSelect = document.createElement('select');
+     this.borderWidthSelect.className = 'dialog-select';
+-    ['0.1mm', '0.12mm', '0.15mm', '0.2mm', '0.25mm', '0.3mm', '0.4mm'].forEach((text, i) => {
+-      const opt = document.createElement('option');
+-      opt.value = String(i); opt.textContent = text;
+-      this.borderWidthSelect.appendChild(opt);
+-    });
++    // [wedocs] 0.5mm 이상인 칸도 그 굵기로 열리게 한글처럼 5.0mm까지 둔다.
++    fillBorderWidthSelect(this.borderWidthSelect);
++    this.borderWidthSelect.addEventListener('change', () => this.applyImmediateIfOn());
+     widthRow.appendChild(this.borderWidthSelect);
+     attrSection.appendChild(widthRow);
+ 
+@@ -297,6 +292,7 @@ export class CellBorderBgDialog extends ModalDialog {
+     this.borderColorInput.value = '#000000';
+     this.borderColorInput.style.width = '40px';
+     this.borderColorInput.style.height = '22px';
++    this.borderColorInput.addEventListener('input', () => this.applyImmediateIfOn());
+     colorRow.appendChild(this.borderColorInput);
+     attrSection.appendChild(colorRow);
+     frag.appendChild(attrSection);
+@@ -304,56 +300,17 @@ export class CellBorderBgDialog extends ModalDialog {
+     // 프리셋 버튼 + 미리보기
+     const previewSection = this.createSection(i18nText('dialog.cellBorderBg.createSection.label.x8eb63e'));
+ 
+-    // 프리셋: 모두/바깥쪽/안쪽
+-    const presetRow = this.row();
+-    const presetGroup = document.createElement('div');
+-    presetGroup.className = 'dialog-btn-group';
+-    const presets = [
+-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.xf7473b'), dirs: [0, 1, 2, 3] },
+-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x634f07'), dirs: [0, 1, 2, 3] },
+-      { label: i18nText('dialog.cellBorderBg.buildBorderTab.label.x8eb06a'), dirs: [] as number[] },
+-    ];
+-    presets.forEach(p => {
+-      const btn = document.createElement('button');
+-      btn.type = 'button';
+-      btn.textContent = p.label;
+-      btn.addEventListener('click', () => {
+-        for (const d of p.dirs) this.applyBorderDir(d);
+-        this.updateBorderPreview();
+-      });
+-      presetGroup.appendChild(btn);
+-    });
+-    presetRow.appendChild(presetGroup);
+-    previewSection.appendChild(presetRow);
+-
+-    // SVG 미리보기 + 방향 버튼
+-    const previewWrap = document.createElement('div');
+-    previewWrap.className = 'tcp-border-preview-wrap';
+-
+-    const mkDirBtn = (text: string, cls: string, dirIdx: number) => {
+-      const btn = document.createElement('button');
+-      btn.type = 'button';
+-      btn.className = `tcp-dir-btn ${cls}`;
+-      btn.textContent = text;
+-      btn.addEventListener('click', () => { this.applyBorderDir(dirIdx); this.updateBorderPreview(); });
+-      return btn;
+-    };
+-    previewWrap.appendChild(mkDirBtn('O', 'tcp-dir-all', 4));
+-    previewWrap.appendChild(mkDirBtn('▲', 'tcp-dir-top', 2));
+-    previewWrap.appendChild(document.createElement('span'));
+-    previewWrap.appendChild(mkDirBtn('◀', 'tcp-dir-left', 0));
+-    this.borderPreviewSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+-    this.borderPreviewSvg.classList.add('tcp-border-preview-svg');
+-    this.borderPreviewSvg.setAttribute('viewBox', '0 0 120 100');
+-    previewWrap.appendChild(this.borderPreviewSvg);
+-    previewWrap.appendChild(mkDirBtn('▶', 'tcp-dir-right', 1));
+-    previewWrap.appendChild(document.createElement('span'));
+-    previewWrap.appendChild(mkDirBtn('▼', 'tcp-dir-bottom', 3));
+-    previewSection.appendChild(previewWrap);
++    // [wedocs] 예전의 모두/바깥쪽/안쪽 단추는 한 칸에서 모두=바깥쪽이고 안쪽은 아무 일도 하지 않아
++    // 둘레의 '모두' 단추와 헷갈렸다. 둘레 단추만 둔다.
++    // [wedocs] 미리 보기 + 위·아래·왼쪽·오른쪽·모두 단추. 선이 있는 변의 단추가 눌려 보인다.
++    this.borderPicker = new BorderSidePicker({ current: () => this.currentBorderLine() });
++    previewSection.appendChild(this.borderPicker.element);
+ 
+     // 선 모양 바로 적용
+     const immediateRow = this.row();
+     this.borderApplyImmediateCheck = this.checkbox(i18nText('dialog.cellBorderBg.checkbox.label'));
++    // [wedocs] 한글처럼 켜 둔 채 연다: 굵기만 바꾸고 [설정]을 눌러도 선이 있는 변에 들어간다.
++    this.borderApplyImmediateCheck.checked = true;
+     immediateRow.appendChild(this.borderApplyImmediateCheck.parentElement!);
+     previewSection.appendChild(immediateRow);
+ 
+@@ -365,73 +322,31 @@ export class CellBorderBgDialog extends ModalDialog {
+     return frag;
+   }
+ 
+-  private applyBorderDir(dirIdx: number): void {
+-    const val = {
++  /** [wedocs] 지금 고른 선 모양(종류·굵기·색). */
++  private currentBorderLine(): BorderEdit {
++    const width = parseInt(this.borderWidthSelect.value, 10);
++    return {
+       type: this.borderSelectedLineType,
+-      width: parseInt(this.borderWidthSelect.value, 10),
++      width: Number.isFinite(width) ? width : 0,
+       color: this.borderColorInput.value,
+     };
+-    if (dirIdx === 4) {
+-      this.borderEdits = [val, val, val, val];
+-    } else {
+-      this.borderEdits[dirIdx] = val;
+-    }
+   }
+ 
+-  private updateBorderPreview(): void {
+-    const svg = this.borderPreviewSvg;
+-    if (!svg) return;
+-    while (svg.firstChild) svg.removeChild(svg.firstChild);
+-
+-    const ns = 'http://www.w3.org/2000/svg';
+-    const bg = document.createElementNS(ns, 'rect');
+-    bg.setAttribute('x', '0'); bg.setAttribute('y', '0');
+-    bg.setAttribute('width', '120'); bg.setAttribute('height', '100');
+-    bg.style.setProperty('fill', DOC_PAPER_COLOR);
+-    svg.appendChild(bg);
+-
+-    // 십자선
+-    for (const [x1, y1, x2, y2] of [['60', '5', '60', '95'], ['5', '50', '115', '50']]) {
+-      const line = document.createElementNS(ns, 'line');
+-      line.setAttribute('x1', x1); line.setAttribute('y1', y1);
+-      line.setAttribute('x2', x2); line.setAttribute('y2', y2);
+-      line.style.setProperty('stroke', PREVIEW_GUIDE_STROKE); line.setAttribute('stroke-width', '0.5');
+-      line.setAttribute('stroke-dasharray', '3,2');
+-      svg.appendChild(line);
+-    }
+-
+-    const dashMap: Record<number, string> = {
+-      2: '6,3', 3: '2,2', 4: '8,3,2,3', 5: '8,3,2,3,2,3', 6: '12,3',
+-    };
+-    const drawLine = (x1: number, y1: number, x2: number, y2: number, b: { type: number; width: number; color: string }) => {
+-      if (b.type === 0) return;
+-      const w = Math.max(0.5, (b.width + 1) * 0.7);
+-      if (b.type === 7) {
+-        const offset = w * 0.8;
+-        const isVert = x1 === x2;
+-        for (const off of [-offset, offset]) {
+-          const l = document.createElementNS(ns, 'line');
+-          l.setAttribute('x1', String(x1 + (isVert ? off : 0)));
+-          l.setAttribute('y1', String(y1 + (isVert ? 0 : off)));
+-          l.setAttribute('x2', String(x2 + (isVert ? off : 0)));
+-          l.setAttribute('y2', String(y2 + (isVert ? 0 : off)));
+-          l.setAttribute('stroke', b.color); l.setAttribute('stroke-width', String(w * 0.5));
+-          svg.appendChild(l);
+-        }
+-      } else {
+-        const l = document.createElementNS(ns, 'line');
+-        l.setAttribute('x1', String(x1)); l.setAttribute('y1', String(y1));
+-        l.setAttribute('x2', String(x2)); l.setAttribute('y2', String(y2));
+-        l.setAttribute('stroke', b.color); l.setAttribute('stroke-width', String(w));
+-        if (dashMap[b.type]) l.setAttribute('stroke-dasharray', dashMap[b.type]);
+-        svg.appendChild(l);
+-      }
+-    };
++  /** [wedocs] "선 모양 바로 적용"이 켜져 있으면 선이 있는 변에 지금 선 모양을 준다. */
++  private applyImmediateIfOn(): void {
++    if (this.borderApplyImmediateCheck?.checked) this.borderPicker?.applyToDrawnSides();
++  }
+ 
+-    drawLine(2, 2, 2, 98, this.borderEdits[0]);
+-    drawLine(118, 2, 118, 98, this.borderEdits[1]);
+-    drawLine(2, 2, 118, 2, this.borderEdits[2]);
+-    drawLine(2, 98, 118, 98, this.borderEdits[3]);
++  /** [wedocs] 선 종류·굵기·색 상자를 연 칸의 선(선이 있는 첫 변)으로 맞춘다. */
++  private syncBorderControls(line: BorderEdit | null): void {
++    const rep = line ?? { type: 1, width: 0, color: '#000000' };
++    this.borderSelectedLineType = rep.type;
++    this.borderWidthSelect.value = String(rep.width);
++    if (this.borderWidthSelect.selectedIndex < 0) this.borderWidthSelect.value = '0';
++    this.borderColorInput.value = rep.color;
++    this.borderLineTypeGrid.querySelectorAll('.tcp-line-type-item').forEach((el, idx) => {
++      el.classList.toggle('active', BORDER_GRID_TYPES[idx] === rep.type);
++    });
+   }
+ 
+   // ─── 배경 탭 ────────────────────────────────
+@@ -939,13 +854,16 @@ export class CellBorderBgDialog extends ModalDialog {
+ 
+     // 테두리
+     const dirs = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'] as const;
++    const edits = this.borderPicker.edits.map((e) => ({ ...e }));
+     for (let i = 0; i < 4; i++) {
+       const b = cp[dirs[i]];
+       if (b) {
+-        this.borderEdits[i] = { type: b.type, width: b.width, color: b.color };
++        edits[i] = { type: b.type, width: b.width, color: b.color };
+       }
+     }
+-    this.updateBorderPreview();
++    this.borderPicker.setEdits(edits);
++    // [wedocs] 굵기 상자가 0.1mm에 머물면 변 단추를 누를 때 칸의 굵기를 조용히 잃는다(#2908과 같은 문제).
++    this.syncBorderControls(this.borderPicker.representative());
+ 
+     // 배경
+     if (cp.fillType === 'solid' && cp.fillColor) {
+@@ -995,10 +913,11 @@ export class CellBorderBgDialog extends ModalDialog {
+     newProps.borderFillId = this.cellProps.borderFillId ?? 0;
+ 
+     // 테두리
+-    newProps.borderLeft = this.borderEdits[0];
+-    newProps.borderRight = this.borderEdits[1];
+-    newProps.borderTop = this.borderEdits[2];
+-    newProps.borderBottom = this.borderEdits[3];
++    const edits = this.borderPicker.edits;
++    newProps.borderLeft = edits[0];
++    newProps.borderRight = edits[1];
++    newProps.borderTop = edits[2];
++    newProps.borderBottom = edits[3];
+ 
+     // 배경
+     if (this.bgColorRadio.checked) {
+diff --git a/rhwp-studio/src/ui/table-cell-props-dialog.ts b/rhwp-studio/src/ui/table-cell-props-dialog.ts
+index e7af3cc..1d6bc89 100644
+--- a/rhwp-studio/src/ui/table-cell-props-dialog.ts
++++ b/rhwp-studio/src/ui/table-cell-props-dialog.ts
+@@ -6,6 +6,8 @@ import type { EventBus } from '@/core/event-bus';
+ import type { CommandServices } from '@/command/types';
+ 
+ import { t as i18nText } from '../i18n/index.ts';
++import { BorderSidePicker, BORDER_GRID_TYPES, fillBorderWidthSelect } from './border-side-picker';
++import type { BorderEdit } from './border-side-picker';
+ const HWPUNIT_PER_MM = 7200 / 25.4;
+ 
+ function hwpunitToMm(hu: number): number {
+@@ -26,7 +28,6 @@ function mmToHwp16(mm: number): number {
+ }
+ 
+ const DOC_PAPER_COLOR = 'var(--doc-paper)';
+-const PREVIEW_GUIDE_STROKE = 'var(--ui-border-light)';
+ const LINE_SAMPLE_STROKE = 'currentColor';
+ 
+ /** 탭 정의 */
+@@ -44,7 +45,7 @@ export class TableCellPropsDialog extends ModalDialog {
+   private eventBus: EventBus;
+   private tableCtx: { sec: number; ppi: number; ci: number };
+   private cellIdx: number;
+-  /** 'table' = 표 선택 (6탭), 'cell' = 셀 선택 (4탭: 테두리·배경 제외) */
++  /** 'table' = 표 선택, 'cell' = 칸 안·F5 블록. 둘 다 6탭이다([wedocs] 한글처럼 셀 모드도 테두리·배경 탭이 있다). */
+   private mode: 'table' | 'cell';
+ 
+   // ─── 탭 UI ───
+@@ -78,10 +79,15 @@ export class TableCellPropsDialog extends ModalDialog {
+   private borderSelectedLineType = 1;
+   private borderWidthSelect!: HTMLSelectElement;
+   private borderColorInput!: HTMLInputElement;
+-  private borderPreviewSvg!: SVGSVGElement;
+   private borderApplyImmediateCheck!: HTMLInputElement;
+-  /** 4방향 테두리 편집 상태 */
+-  private borderEdits!: { type: number; width: number; color: string }[];
++  /** [wedocs] 미리 보기와 위·아래·왼쪽·오른쪽·모두 단추. 4방향 테두리 편집 상태(edits)도 여기 있다. */
++  private borderPicker!: BorderSidePicker;
++  /** [wedocs] 연 직후의 4방향 테두리. 셀 모드에서 바꾼 변만 적용하는 기준이다. */
++  private initialBorderEdits: BorderEdit[] | null = null;
++  /** [wedocs] 연 직후의 배경 값. 셀 모드에서 배경을 바꿨는지 가려낸다. */
++  private initialBg: Record<string, unknown> | null = null;
++  /** [wedocs] 셀 모드 테두리·배경 탭이 보이는 칸 자신의 값(구역 덮어쓰기 제외). 셀 테두리/배경 창(각 셀마다)과 같다. */
++  private cellOwnProps: CellProperties | null = null;
+   /** 적용 대상: 'cell' 또는 'table' */
+   private borderTarget!: string;
+   /** 자동 경계선 설정 필드 */
+@@ -161,8 +167,13 @@ export class TableCellPropsDialog extends ModalDialog {
+     const { sec, ppi, ci } = this.tableCtx;
+     this.cellProps = this.wasm.getCellProperties(sec, ppi, ci, this.cellIdx);
+     this.tableProps = this.wasm.getTableProperties(sec, ppi, ci);
++    if (this.mode === 'cell') {
++      try { this.cellOwnProps = this.wasm.getCellOwnProperties(sec, ppi, ci, this.cellIdx); } catch { this.cellOwnProps = null; }
++    }
+     this.populateFields();
+     this.initialCellProps = this.collectCellProps();
++    this.initialBorderEdits = this.borderPicker.edits.map((e) => ({ ...e }));
++    this.initialBg = this.collectBg();
+   }
+ 
+   /** [wenote] 셀 탭·여백 탭에서 지금 고른 셀 항목 값. onConfirm과 바꾼 항목 비교가 함께 쓴다. */
+@@ -228,11 +239,9 @@ export class TableCellPropsDialog extends ModalDialog {
+     const tabDefs: TabDef[] = [
+       { id: 'basic', label: i18nText('dialog.tableCellProps.createBody.label'), builder: () => this.buildBasicTab() },
+       { id: 'margin', label: i18nText('dialog.tableCellProps.createBody.label.xf6728b'), builder: () => this.buildMarginTab() },
+-      // 표 선택 시에만 테두리·배경 탭 표시 (셀 선택 시 별도 "셀 테두리/배경" 대화상자 사용)
+-      ...(this.mode === 'table' ? [
+-        { id: 'border', label: i18nText('dialog.tableCellProps.createBody.label.x2d7a9f'), builder: () => this.buildBorderTab() },
+-        { id: 'background', label: i18nText('dialog.tableCellProps.createBody.label.x807c30'), builder: () => this.buildBackgroundTab() },
+-      ] as TabDef[] : []),
++      // [wedocs] 한글처럼 셀 모드에서도 테두리·배경 탭을 둔다. 셀 모드에서는 고른 칸(F5 블록이면 블록 전체)에 준다.
++      { id: 'border', label: i18nText('dialog.tableCellProps.createBody.label.x2d7a9f'), builder: () => this.buildBorderTab() },
++      { id: 'background', label: i18nText('dialog.tableCellProps.createBody.label.x807c30'), builder: () => this.buildBackgroundTab() },
+       { id: 'table', label: i18nText('dialog.tableCellProps.createBody.label.x5d1963'), builder: () => this.buildTableTab() },
+       { id: 'cell', label: i18nText('dialog.tableCellProps.createBody.label.x403d2b'), builder: () => this.buildCellTab() },
+     ];
+@@ -862,7 +871,7 @@ export class TableCellPropsDialog extends ModalDialog {
+     const frag = document.createElement('div');
+     frag.className = 'tcp-tab-content';
+ 
+-    this.borderTarget = 'table';
++    this.borderTarget = this.mode === 'cell' ? 'cell' : 'table';
+ 
+     // ── 선 종류 시각적 격자 ──
+     const lineSection = this.createSection(i18nText('dialog.tableCellProps.createSection.label.xf1ab25'));
+@@ -917,6 +926,7 @@ export class TableCellPropsDialog extends ModalDialog {
+           el.classList.remove('active'));
+         item.classList.add('active');
+         this.borderSelectedLineType = def.type;
++        this.applyImmediateIfOn();
+       });
+       this.borderLineTypeGrid.appendChild(item);
+     });
+@@ -929,12 +939,9 @@ export class TableCellPropsDialog extends ModalDialog {
+     widthRow.appendChild(this.label(i18nText('dialog.tableCellProps.label.label.x4482fe')));
+     this.borderWidthSelect = document.createElement('select');
+     this.borderWidthSelect.className = 'dialog-select';
+-    const widths = ['0.1mm', '0.12mm', '0.15mm', '0.2mm', '0.25mm', '0.3mm', '0.4mm'];
+-    widths.forEach((text, i) => {
+-      const opt = document.createElement('option');
+-      opt.value = String(i); opt.textContent = text;
+-      this.borderWidthSelect.appendChild(opt);
+-    });
++    // [wedocs] 0.5mm 이상인 선도 그 굵기로 열리게 한글처럼 5.0mm까지 둔다.
++    fillBorderWidthSelect(this.borderWidthSelect);
++    this.borderWidthSelect.addEventListener('change', () => this.applyImmediateIfOn());
+     widthRow.appendChild(this.borderWidthSelect);
+     attrSection.appendChild(widthRow);
+ 
+@@ -945,41 +952,22 @@ export class TableCellPropsDialog extends ModalDialog {
+     this.borderColorInput.value = '#000000';
+     this.borderColorInput.style.width = '40px';
+     this.borderColorInput.style.height = '22px';
++    this.borderColorInput.addEventListener('input', () => this.applyImmediateIfOn());
+     colorRow.appendChild(this.borderColorInput);
+     attrSection.appendChild(colorRow);
+     frag.appendChild(attrSection);
+ 
+     // ── 미리보기 + 방향 버튼 (그리드 배치) ──
+     const previewSection = this.createSection(i18nText('dialog.tableCellProps.createSection.label.x8eb63e'));
+-    const previewWrap = document.createElement('div');
+-    previewWrap.className = 'tcp-border-preview-wrap';
+-
+-    // 방향 버튼: 모두(좌상), 위(상중), 왼(좌중), SVG(중중), 오른(우중), 아래(하중)
+-    const mkDirBtn = (text: string, cls: string, dirIdx: number) => {
+-      const btn = document.createElement('button');
+-      btn.type = 'button';
+-      btn.className = `tcp-dir-btn ${cls}`;
+-      btn.textContent = text;
+-      btn.addEventListener('click', () => this.applyBorderToDirection(dirIdx));
+-      return btn;
+-    };
+-    previewWrap.appendChild(mkDirBtn('O', 'tcp-dir-all', 4));   // 모두
+-    previewWrap.appendChild(mkDirBtn('▲', 'tcp-dir-top', 2));   // 위
+-    previewWrap.appendChild(document.createElement('span'));      // 우상 빈칸
+-    previewWrap.appendChild(mkDirBtn('◀', 'tcp-dir-left', 0));  // 왼
+-    // SVG 미리보기
+-    this.borderPreviewSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+-    this.borderPreviewSvg.classList.add('tcp-border-preview-svg');
+-    this.borderPreviewSvg.setAttribute('viewBox', '0 0 120 100');
+-    previewWrap.appendChild(this.borderPreviewSvg);
+-    previewWrap.appendChild(mkDirBtn('▶', 'tcp-dir-right', 1)); // 오른
+-    previewWrap.appendChild(document.createElement('span'));      // 좌하 빈칸
+-    previewWrap.appendChild(mkDirBtn('▼', 'tcp-dir-bottom', 3));// 아래
+-    previewSection.appendChild(previewWrap);
++    // [wedocs] 위·아래·왼쪽·오른쪽·모두 단추. 선이 있는 변의 단추가 눌려 보이고, 미리 보기는 각 변의 굵기대로 그린다.
++    this.borderPicker = new BorderSidePicker({ current: () => this.currentBorderLine() });
++    previewSection.appendChild(this.borderPicker.element);
+ 
+     // 선 모양 바로 적용
+     const immediateRow = this.row();
+     this.borderApplyImmediateCheck = this.checkbox(i18nText('dialog.tableCellProps.checkbox.label.x80aa40'));
++    // [wedocs] 한글처럼 켜 둔 채 연다: 굵기만 바꾸고 [설정]을 눌러도 선이 있는 변에 들어간다.
++    this.borderApplyImmediateCheck.checked = true;
+     immediateRow.appendChild(this.borderApplyImmediateCheck.parentElement!);
+     previewSection.appendChild(immediateRow);
+ 
+@@ -1044,122 +1032,45 @@ export class TableCellPropsDialog extends ModalDialog {
+     });
+     frag.appendChild(abSection);
+ 
+-    // 초기 편집 상태
+-    this.borderEdits = [
+-      { type: 1, width: 0, color: '#000000' },
+-      { type: 1, width: 0, color: '#000000' },
+-      { type: 1, width: 0, color: '#000000' },
+-      { type: 1, width: 0, color: '#000000' },
+-    ];
+-
+     return frag;
+   }
+ 
+-  /** 현재 선택된 선 종류/굵기/색을 지정 방향에 적용 */
+-  private applyBorderToDirection(dirIdx: number): void {
+-    const lineType = this.borderSelectedLineType;
++  /** [wedocs] 지금 고른 선 모양(종류·굵기·색). */
++  private currentBorderLine(): BorderEdit {
+     const width = parseInt(this.borderWidthSelect.value, 10);
+-    const color = this.borderColorInput.value;
+-    const val = { type: lineType, width, color };
+-    if (dirIdx === 4) { // 모두
+-      this.borderEdits = [val, val, val, val];
+-    } else {
+-      this.borderEdits[dirIdx] = val;
+-    }
+-    this.updateBorderPreview();
++    return { type: this.borderSelectedLineType, width: Number.isFinite(width) ? width : 0, color: this.borderColorInput.value };
+   }
+ 
+-  /** SVG 기반 테두리 미리보기 갱신 (십자선 포함) */
+-  private updateBorderPreview(): void {
+-    const svg = this.borderPreviewSvg;
+-    if (!svg) return;
+-    // clear
+-    while (svg.firstChild) svg.removeChild(svg.firstChild);
+-
+-    const ns = 'http://www.w3.org/2000/svg';
+-    // 배경
+-    const bg = document.createElementNS(ns, 'rect');
+-    bg.setAttribute('x', '0'); bg.setAttribute('y', '0');
+-    bg.setAttribute('width', '120'); bg.setAttribute('height', '100');
+-    bg.style.setProperty('fill', DOC_PAPER_COLOR);
+-    svg.appendChild(bg);
+-
+-    // 십자선 (셀 구분선) — 연한 회색 점선
+-    const cross1 = document.createElementNS(ns, 'line');
+-    cross1.setAttribute('x1', '60'); cross1.setAttribute('y1', '5');
+-    cross1.setAttribute('x2', '60'); cross1.setAttribute('y2', '95');
+-    cross1.style.setProperty('stroke', PREVIEW_GUIDE_STROKE); cross1.setAttribute('stroke-width', '0.5');
+-    cross1.setAttribute('stroke-dasharray', '3,2');
+-    svg.appendChild(cross1);
+-    const cross2 = document.createElementNS(ns, 'line');
+-    cross2.setAttribute('x1', '5'); cross2.setAttribute('y1', '50');
+-    cross2.setAttribute('x2', '115'); cross2.setAttribute('y2', '50');
+-    cross2.style.setProperty('stroke', PREVIEW_GUIDE_STROKE); cross2.setAttribute('stroke-width', '0.5');
+-    cross2.setAttribute('stroke-dasharray', '3,2');
+-    svg.appendChild(cross2);
+-
+-    // 4방향 테두리 선
+-    const drawBorder = (x1: number, y1: number, x2: number, y2: number, b: { type: number; width: number; color: string }) => {
+-      if (b.type === 0) return;
+-      const w = Math.max(0.5, (b.width + 1) * 0.7);
+-      const dashMap: Record<number, string> = {
+-        2: '6,3', 3: '2,2', 4: '8,3,2,3', 5: '8,3,2,3,2,3', 6: '12,3',
+-      };
+-      if (b.type === 7) {
+-        // 이중선
+-        const offset = w * 0.8;
+-        for (const off of [-offset, offset]) {
+-          const line = document.createElementNS(ns, 'line');
+-          const isVert = x1 === x2;
+-          line.setAttribute('x1', String(x1 + (isVert ? off : 0)));
+-          line.setAttribute('y1', String(y1 + (isVert ? 0 : off)));
+-          line.setAttribute('x2', String(x2 + (isVert ? off : 0)));
+-          line.setAttribute('y2', String(y2 + (isVert ? 0 : off)));
+-          line.setAttribute('stroke', b.color); line.setAttribute('stroke-width', String(w * 0.5));
+-          svg.appendChild(line);
+-        }
+-      } else {
+-        const line = document.createElementNS(ns, 'line');
+-        line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+-        line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+-        line.setAttribute('stroke', b.color); line.setAttribute('stroke-width', String(w));
+-        if (dashMap[b.type]) line.setAttribute('stroke-dasharray', dashMap[b.type]);
+-        svg.appendChild(line);
+-      }
+-    };
+-
+-    // left, right, top, bottom
+-    drawBorder(2, 2, 2, 98, this.borderEdits[0]);     // 왼쪽
+-    drawBorder(118, 2, 118, 98, this.borderEdits[1]);  // 오른쪽
+-    drawBorder(2, 2, 118, 2, this.borderEdits[2]);     // 위
+-    drawBorder(2, 98, 118, 98, this.borderEdits[3]);   // 아래
++  /** [wedocs] "선 모양 바로 적용"이 켜져 있으면 선이 있는 변에 지금 선 모양을 준다. */
++  private applyImmediateIfOn(): void {
++    if (this.borderApplyImmediateCheck?.checked) this.borderPicker?.applyToDrawnSides();
+   }
+ 
+   /** 적용 대상(셀/표) 전환 시 해당 속성으로 테두리 편집 상태 갱신 */
+   private populateBorderFromTarget(): void {
+-    const props = this.borderTarget === 'table' ? this.tableProps : this.cellProps;
++    const props = this.borderTarget === 'table' ? this.tableProps : (this.cellOwnProps ?? this.cellProps);
+     const dirs = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'] as const;
++    const edits = this.borderPicker.edits.map((e) => ({ ...e }));
+     for (let i = 0; i < 4; i++) {
+       const b = props[dirs[i]];
+       if (b) {
+-        this.borderEdits[i] = { type: b.type, width: b.width, color: b.color };
++        edits[i] = { type: b.type, width: b.width, color: b.color };
+       }
+     }
++    this.borderPicker.setEdits(edits);
+     // 굵기/색/선종류 컨트롤을 대표 테두리(왼쪽)로 동기화한다. 이 컨트롤들은
+     // applyBorderToDirection()이 '현재 값'으로 그대로 읽어 wasm.set*Properties에
+     // 전달하므로, 미리보기만 문서 값을 반영하고 컨트롤은 하드코딩 기본값(0.1mm/검정/실선)에
+     // 머무르면 방향 버튼 재적용 시 기존 서식이 조용히 유실된다 (#2908).
+-    const rep = this.borderEdits[0];
+-    if (rep) {
+-      this.borderSelectedLineType = rep.type;
+-      this.borderWidthSelect.value = String(rep.width);
+-      this.borderColorInput.value = rep.color;
+-      this.borderLineTypeGrid.querySelectorAll('.tcp-line-type-item').forEach((el, idx) => {
+-        const lineTypeDefs = [0, 1, 2, 3, 4, 5, 6, 8];
+-        el.classList.toggle('active', lineTypeDefs[idx] === rep.type);
+-      });
+-    }
+-    this.updateBorderPreview();
++    // [wedocs] 대표 선은 선이 있는 첫 변이다(왼쪽 선이 없는 칸이 '없음'으로 열리지 않게).
++    const rep = this.borderPicker.representative() ?? { type: 1, width: 0, color: '#000000' };
++    this.borderSelectedLineType = rep.type;
++    this.borderWidthSelect.value = String(rep.width);
++    if (this.borderWidthSelect.selectedIndex < 0) this.borderWidthSelect.value = '0';
++    this.borderColorInput.value = rep.color;
++    this.borderLineTypeGrid.querySelectorAll('.tcp-line-type-item').forEach((el, idx) => {
++      el.classList.toggle('active', BORDER_GRID_TYPES[idx] === rep.type);
++    });
+   }
+ 
+   // ─── 배경 탭 ──────────────────────────────────
+@@ -1168,7 +1079,7 @@ export class TableCellPropsDialog extends ModalDialog {
+     const frag = document.createElement('div');
+     frag.className = 'tcp-tab-content';
+ 
+-    this.bgTarget = 'table';
++    this.bgTarget = this.mode === 'cell' ? 'cell' : 'table';
+ 
+     // 색 채우기
+     const fillSection = this.createSection(i18nText('dialog.tableCellProps.createSection.label.x2ce970'));
+@@ -1282,7 +1193,7 @@ export class TableCellPropsDialog extends ModalDialog {
+ 
+   /** 배경 대상(셀/표) 전환 시 해당 속성으로 배경 상태 갱신 */
+   private populateBgFromTarget(): void {
+-    const props = this.bgTarget === 'table' ? this.tableProps : this.cellProps;
++    const props = this.bgTarget === 'table' ? this.tableProps : (this.cellOwnProps ?? this.cellProps);
+     if (props.fillType === 'solid' && props.fillColor) {
+       this.bgColorRadio.checked = true;
+       this.bgColorPicker.value = props.fillColor;
+@@ -1403,41 +1314,75 @@ export class TableCellPropsDialog extends ModalDialog {
+     }
+     this.updateCaptionWidthState();
+ 
+-    // 테두리 탭 (table 모드에서만 존재)
++    // 테두리 탭
+     if (this.borderCellSpacingInput) {
+       this.borderCellSpacingInput.value = hwp16ToMm(tp.cellSpacing).toFixed(1);
+       this.populateBorderFromTarget();
+     }
+ 
+-    // 배경 탭 (table 모드에서만 존재)
++    // 배경 탭
+     if (this.bgNoneRadio) {
+       this.populateBgFromTarget();
+     }
+   }
+ 
++  /** [wedocs] 배경 탭의 지금 값. */
++  private collectBg(): Record<string, unknown> | null {
++    if (!this.bgColorRadio) return null;
++    if (!this.bgColorRadio.checked) return { fillType: 'none' };
++    return {
++      fillType: 'solid',
++      fillColor: this.bgColorPicker.value,
++      patternColor: this.bgPatternColorPicker.value,
++      patternType: parseInt(this.bgPatternTypeSelect.value, 10),
++    };
++  }
++
++  /**
++   * [wedocs] 셀 모드에서 연 뒤 바꾼 테두리 변과 배경. 바꾼 것이 없으면 null.
++   * sides: 바꾼 변 번호(왼쪽0·오른쪽1·위2·아래3)와 그 값.
++   */
++  private changedCellBorderBg(): { sides: Map<number, BorderEdit>; bg: Record<string, unknown> | null } | null {
++    if (this.borderTarget !== 'cell' || !this.borderPicker || !this.initialBorderEdits) return null;
++    const sides = new Map<number, BorderEdit>();
++    this.borderPicker.edits.forEach((e, i) => {
++      const b = this.initialBorderEdits![i];
++      if (!b || b.type !== e.type || b.width !== e.width || b.color.toLowerCase() !== e.color.toLowerCase()) sides.set(i, { ...e });
++    });
++    const bgNow = this.collectBg();
++    const bg = bgNow && JSON.stringify(bgNow) !== JSON.stringify(this.initialBg) ? bgNow : null;
++    if (!sides.size && !bg) return null;
++    return { sides, bg };
++  }
++
++  /**
++   * [wedocs] 한 칸에 줄 테두리·배경. 바꾼 변만 새 값으로 하고 나머지 변은 그 칸의 지금 값을 그대로 준다
++   * (칸마다 다른 변 모양을 첫 칸 값으로 덮지 않는다). 배경을 바꾸지 않았으면 배경 항목은 주지 않는다.
++   */
++  private cellBorderBgFor(cellIdx: number, change: { sides: Map<number, BorderEdit>; bg: Record<string, unknown> | null }): Record<string, unknown> {
++    const { sec, ppi, ci } = this.tableCtx;
++    let own: CellProperties | null = null;
++    try { own = this.wasm.getCellOwnProperties(sec, ppi, ci, cellIdx); } catch { own = null; }
++    const out: Record<string, unknown> = {};
++    if (own?.borderFillId != null) out.borderFillId = own.borderFillId;
++    const keys = ['borderLeft', 'borderRight', 'borderTop', 'borderBottom'] as const;
++    keys.forEach((key, i) => {
++      const next = change.sides.get(i);
++      if (next) out[key] = next;
++      else if (own?.[key]) out[key] = { type: own[key].type, width: own[key].width, color: own[key].color };
++    });
++    if (change.bg) Object.assign(out, change.bg);
++    return out;
++  }
++
+   protected onConfirm(): void {
+     const { sec, ppi, ci } = this.tableCtx;
+ 
+     // 셀 속성 수정
+     const newCellProps = this.collectCellProps();
+ 
+-    // 셀 테두리/배경 (cell 모드에서는 테두리/배경 탭이 없으므로 스킵)
+-    if (this.mode === 'table' && this.borderTarget === 'cell' && this.borderEdits) {
+-      newCellProps.borderLeft = this.borderEdits[0];
+-      newCellProps.borderRight = this.borderEdits[1];
+-      newCellProps.borderTop = this.borderEdits[2];
+-      newCellProps.borderBottom = this.borderEdits[3];
+-    }
+-    if (this.mode === 'table' && this.bgTarget === 'cell' && this.bgColorRadio) {
+-      if (this.bgColorRadio.checked) {
+-        newCellProps.fillType = 'solid';
+-        newCellProps.fillColor = this.bgColorPicker.value;
+-        newCellProps.patternColor = this.bgPatternColorPicker.value;
+-        newCellProps.patternType = parseInt(this.bgPatternTypeSelect.value, 10);
+-      } else {
+-        newCellProps.fillType = 'none';
+-      }
+-    }
++    // [wedocs] 셀 테두리/배경: 연 뒤 바꾼 변·배경만 준다. 손대지 않은 칸의 테두리 모양(borderFill)은 그대로 둔다.
++    const cellBorderBg = this.changedCellBorderBg();
+ 
+     // 표 속성 수정
+     const pbValue = parseInt(this.tablePageBreakSelect.value, 10);
+@@ -1479,14 +1424,15 @@ export class TableCellPropsDialog extends ModalDialog {
+       newTableProps.captionWidth = mmToHwpunit(parseFloat(this.captionWidthInput.value) || 0);
+     }
+ 
+-    // 표 테두리/배경 (table 모드에서만 테두리/배경 탭 존재)
+-    if (this.mode === 'table' && this.borderTarget === 'table' && this.borderEdits) {
+-      newTableProps.borderLeft = this.borderEdits[0];
+-      newTableProps.borderRight = this.borderEdits[1];
+-      newTableProps.borderTop = this.borderEdits[2];
+-      newTableProps.borderBottom = this.borderEdits[3];
++    // 표 테두리/배경 (표 모드)
++    if (this.borderTarget === 'table' && this.borderPicker) {
++      const edits = this.borderPicker.edits;
++      newTableProps.borderLeft = edits[0];
++      newTableProps.borderRight = edits[1];
++      newTableProps.borderTop = edits[2];
++      newTableProps.borderBottom = edits[3];
+     }
+-    if (this.mode === 'table' && this.bgTarget === 'table' && this.bgColorRadio) {
++    if (this.bgTarget === 'table' && this.bgColorRadio) {
+       if (this.bgColorRadio.checked) {
+         newTableProps.fillType = 'solid';
+         newTableProps.fillColor = this.bgColorPicker.value;
+@@ -1505,6 +1451,16 @@ export class TableCellPropsDialog extends ModalDialog {
+       if (Object.keys(changedCellProps).length) {
+         for (const cellIdx of otherCells) this.wasm.setCellProperties(sec, ppi, ci, cellIdx, changedCellProps as Partial<CellProperties>);
+       }
++      // [wedocs] 테두리·배경은 셀 테두리/배경 창(각 셀마다)과 같은 길(setCellProperties)로 고른 칸 모두에 준다.
++      // 같은 스냅숏 안에서 적용하므로 다른 탭의 변경과 함께 실행 취소 한 번에 되돌아간다.
++      // (SetCellBorderFillCommand를 따로 실행하면 실행 취소가 두 단계로 나뉜다.)
++      if (cellBorderBg) {
++        const cells = [this.cellIdx, ...otherCells];
++        const perCell = cells.map((cellIdx) => [cellIdx, this.cellBorderBgFor(cellIdx, cellBorderBg)] as const);
++        this.wasm.runInBatch(() => {
++          for (const [cellIdx, props] of perCell) this.wasm.setCellProperties(sec, ppi, ci, cellIdx, props as Partial<CellProperties>);
++        });
++      }
+       this.wasm.setTableProperties(sec, ppi, ci, newTableProps as Partial<TableProperties>);
+     };
+     // 표/셀 속성 변경도 undo 대상이다 — 편집 라우터를 통과시켜 스냅샷으로

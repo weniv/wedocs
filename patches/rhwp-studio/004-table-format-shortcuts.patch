@@ -1,0 +1,40 @@
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+index 7fd48f9..0a10378 100644
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -58,6 +58,10 @@ const PAGINATION_BOUNDARY_KEYS = new Set([
+ const CELL_BLOCK_GLOBAL_COMMANDS = new Set([
+   'edit:undo',
+   'edit:redo',
++  // 도구 막대와 같은 명령으로 보내 칸 선택을 유지한다.
++  'format:bold',
++  'format:italic',
++  'format:underline',
+ ]);
+ 
+ function dispatchCellBlockGlobalShortcut(this: any, e: KeyboardEvent): boolean {
+@@ -1188,6 +1192,24 @@ export function onKeyDown(this: any, e: KeyboardEvent): void {
+ 
+   // ─── 표 객체 선택 모드 중 키 처리 ──────────────────────────
+   if (this.cursor.isInTableObjectSelection()) {
++    // 표 개체를 고른 때도 서식 명령이 표 전체에 닿는다.
++    const formatId = matchShortcut(e, defaultShortcuts);
++    if (formatId && ['format:bold', 'format:italic', 'format:underline'].includes(formatId)) {
++      e.preventDefault();
++      const ref = this.cursor.getSelectedTableRef();
++      if (ref) {
++        this.cursor.exitTableObjectSelection();
++        this.eventBus.emit('table-object-selection-changed', false);
++        this.cursor.moveTo({ sectionIndex: ref.sec, parentParaIndex: ref.ppi,
++          paragraphIndex: 0, controlIndex: ref.ci, cellIndex: 0, cellParaIndex: 0, cellPath: ref.cellPath });
++        this.cursor.enterCellSelectionMode();
++        this.cursor.advanceCellSelectionPhase();
++        this.cursor.advanceCellSelectionPhase();
++        this.updateCellSelection();
++        this.dispatcher?.dispatch(formatId);
++      }
++      return;
++    }
+     if (e.key === 'Escape') {
+       e.preventDefault();
+       // 표 객체 선택 → 표 밖으로 커서 이동

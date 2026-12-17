@@ -1,0 +1,82 @@
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index 6ee65a45..2c02403e 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -4160,6 +4160,67 @@ impl LayoutEngine {
+         (Self::render_layer_plane(layer), z_order, doc_path)
+     }
+ 
++    /// [wenote] 같은 단 안에서 글 앞·글 뒤로 띄운(글자처럼 아닌) 그림을 겹침 차례(z_order)대로 다시 놓는다.
++    ///
++    /// 본문 흐름은 문단 차례대로 그림 노드를 넣어서, 그림의 z_order(맨 앞으로·맨 뒤로)를 바꿔도 화면에서
++    /// 겹친 차례가 그대로였다(쪽 기준 그림만 `sort_paper_render_nodes`가 z_order로 정렬했다).
++    /// 그림 노드가 차지한 자리는 그대로 두고 그 자리들에 (층, z_order, 원래 차례) 순으로 그림을 다시 놓으므로
++    /// 글·표·도형과의 끼어든 차례는 바뀌지 않는다. 층은 글 뒤(1) < 글 앞(3)이다. 표 칸 안 그림은 문단 번호
++    /// 공간이 달라 건드리지 않는다(단의 직접 자식만 본다).
++    fn order_floating_pictures_by_z(body: &mut RenderNode, paragraphs: &[Paragraph]) {
++        for column in body.children.iter_mut() {
++            if !matches!(column.node_type, RenderNodeType::Column(_)) {
++                continue;
++            }
++            let key_of = |node: &RenderNode| -> Option<(u8, i32)> {
++                let RenderNodeType::Image(image) = &node.node_type else {
++                    return None;
++                };
++                let (pi, ci) = (image.para_index?, image.control_index?);
++                match paragraphs.get(pi)?.controls.get(ci)? {
++                    Control::Picture(pic) if !pic.common.treat_as_char => match pic.common.text_wrap {
++                        TextWrap::BehindText => Some((1, pic.common.z_order)),
++                        TextWrap::InFrontOfText => Some((3, pic.common.z_order)),
++                        _ => None,
++                    },
++                    _ => None,
++                }
++            };
++            let keys: Vec<Option<(u8, i32)>> = column.children.iter().map(key_of).collect();
++            let slots: Vec<usize> = keys
++                .iter()
++                .enumerate()
++                .filter_map(|(i, key)| key.map(|_| i))
++                .collect();
++            if slots.len() < 2 {
++                continue;
++            }
++            let mut order: Vec<((u8, i32), usize)> = slots
++                .iter()
++                .map(|&i| (keys[i].expect("slots 는 키가 있는 자리"), i))
++                .collect();
++            order.sort();
++            if order.iter().map(|&(_, i)| i).eq(slots.iter().copied()) {
++                continue;
++            }
++            let mut items: Vec<Option<RenderNode>> = column.children.drain(..).map(Some).collect();
++            let mut moved: std::vec::IntoIter<RenderNode> = order
++                .iter()
++                .map(|&(_, i)| items[i].take().expect("자리마다 한 번만 꺼낸다"))
++                .collect::<Vec<_>>()
++                .into_iter();
++            let mut rebuilt: Vec<RenderNode> = Vec::with_capacity(items.len());
++            for (i, item) in items.into_iter().enumerate() {
++                if slots.binary_search(&i).is_ok() {
++                    rebuilt.push(moved.next().expect("자리 수만큼 있다"));
++                } else {
++                    rebuilt.push(item.expect("그림 자리가 아니면 그대로"));
++                }
++            }
++            column.children = rebuilt;
++        }
++    }
++
+     fn sort_paper_render_nodes(paper_images: &mut [RenderNode]) {
+         paper_images.sort_by_key(Self::paper_node_sort_key);
+     }
+@@ -4694,6 +4755,9 @@ impl LayoutEngine {
+             };
+         }
+ 
++        // [wenote] 글 앞·글 뒤로 띄운 그림의 겹침 차례(z_order)를 화면에 닿게 한다
++        Self::order_floating_pictures_by_z(&mut body_node, paragraphs);
++
+         tree.root.children.push(body_node);
+ 
+         Self::sort_paper_render_nodes(&mut paper_images);

@@ -1,0 +1,268 @@
+diff --git a/rhwp-studio/src/command/commands/table.ts b/rhwp-studio/src/command/commands/table.ts
+--- a/rhwp-studio/src/command/commands/table.ts
++++ b/rhwp-studio/src/command/commands/table.ts
+@@ -387,7 +387,11 @@
+       const pos = ih.getCursorPosition();
+       if (pos.parentParaIndex === undefined || pos.controlIndex === undefined || pos.cellIndex === undefined) return;
+       const tableCtx = { sec: pos.sectionIndex, ppi: pos.parentParaIndex, ci: pos.controlIndex };
+-      const dialog = new TableCellPropsDialog(services.wasm, services.eventBus, tableCtx, pos.cellIndex, 'cell', services);
++      // [wenote] F5로 여러 칸을 골랐으면 바꾼 항목만 고른 칸 모두에 적용한다(한컴과 같다).
++      // 대화상자가 평면 표 API를 쓰므로 중첩 표 안쪽 블록은 지금처럼 한 칸만 바꾼다.
++      const nested = (pos.cellPath?.length ?? 0) > 1;
++      const selectionRange = !nested && ih.isInCellSelectionMode?.() ? ih.getSelectedCellRange?.() ?? null : null;
++      const dialog = new TableCellPropsDialog(services.wasm, services.eventBus, tableCtx, pos.cellIndex, 'cell', services, selectionRange);
+       dialog.show();
+     },
+   },
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -1428,8 +1428,8 @@
+     _table.resizeCellByKeyboard.call(this, key);
+   }
+ 
+-  private resizeTableProportional(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
+-    _table.resizeTableProportional.call(this, key);
++  private resizeTableProportional(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', tableRef?: { sec: number; ppi: number; ci: number; cellPath?: any[] }): void {
++    _table.resizeTableProportional.call(this, key, tableRef);
+   }
+ 
+   /** 마우스 버튼 놓기: 드래그 선택 종료 */
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -1318,6 +1318,17 @@
+       this.eventBus.emit('table-object-selection-changed', false);
+       return;
+     }
++    // [wenote] Ctrl/Cmd+방향키 → 표 전체 크기를 비율대로 조절 (방향키만 누르면 위치 이동)
++    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
++        e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
++      e.preventDefault();
++      const ref = this.cursor.getSelectedTableRef();
++      if (ref) {
++        this.resizeTableProportional(e.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', ref);
++        this.renderTableObjectSelection?.();
++      }
++      return;
++    }
+     // 방향키 → 표 위치 이동
+     if (e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
+         e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+@@ -1385,7 +1396,11 @@
+       const dr = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+       const dc = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+       const phase = this.cursor.getCellSelectionPhase();
+-      if (phase === 2) {
++      if (phase === 1 && e.shiftKey) {
++        // [wenote] 한컴처럼 F5 한 번 뒤 Shift+방향키는 블록을 넓힌다 (F5 두 번과 같은 범위 선택).
++        this.cursor.advanceCellSelectionPhase();
++        this.cursor.expandCellSelection(dr, dc);
++      } else if (phase === 2) {
+         // phase 2: 범위 확장 (anchor 고정, focus만 이동)
+         this.cursor.expandCellSelection(dr, dc);
+       } else if (phase === 3) {
+@@ -1425,6 +1440,26 @@
+     // fall through: 아래 기존 키 처리 계속 진행
+   }
+ 
++  // [wenote] 한컴처럼 표 칸에서 Ctrl+방향키는 F5 없이도 지금 칸의 너비·높이를 바꾼다.
++  // macOS의 Cmd+방향키는 줄 처음·끝 이동으로 남긴다(Ctrl+방향키는 시스템이 먼저 쓴다).
++  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
++      && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
++      && this.cursor.isInCell() && !this.cursor.isInTextBox() && !this.cursor.hasSelection()) {
++    e.preventDefault();
++    const pos = this.cursor.getPosition();
++    if (this.cursor.enterCellSelectionMode()) {
++      try {
++        this.resizeCellByKeyboard(e.key as 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight');
++      } finally {
++        this.cursor.exitCellSelectionMode();
++        this.cellSelectionRenderer?.clear();
++        this.cursor.moveTo(pos);
++        this.updateCaret();
++      }
++    }
++    return;
++  }
++
+   if (handleNavigationShortcut.call(this, e)) return;
+ 
+   // Ctrl/Meta 조합 처리 (Ctrl+Enter, Ctrl+C 등 모두 shortcut-map.ts에서 정의)
+@@ -1685,6 +1720,16 @@
+     return;
+   }
+ 
++  // [wenote] 한컴처럼 표 칸 안의 Ctrl/Cmd+Enter는 쪽 나누기 대신 아래에 줄을 추가한다.
++  // 칸 안 글상자와 중첩 표(줄 추가 명령이 바깥 표 기준)는 지금 동작을 그대로 둔다.
++  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && this.dispatcher
++      && this.cursor.isInCell() && !this.cursor.isInTextBox()
++      && (this.cursor.getPosition().cellPath?.length ?? 0) <= 1) {
++    e.preventDefault();
++    this.dispatcher.dispatch('table:insert-row-below');
++    return;
++  }
++
+   // 커맨드 시스템 경유 단축키 처리
+   if (this.dispatcher) {
+     const cmdId = matchShortcut(e, defaultShortcuts);
+diff --git a/rhwp-studio/src/engine/input-handler-table.ts b/rhwp-studio/src/engine/input-handler-table.ts
+--- a/rhwp-studio/src/engine/input-handler-table.ts
++++ b/rhwp-studio/src/engine/input-handler-table.ts
+@@ -897,8 +897,9 @@
+ }
+ 
+ /** 전체 표 비율 리사이즈 (phase 3, Ctrl+방향키) */
+-export function resizeTableProportional(this: any, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
+-  const ctx = this.cursor.getCellTableContext();
++export function resizeTableProportional(this: any, key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', tableRef?: { sec: number; ppi: number; ci: number; cellPath?: any[] }): void {
++  // [wenote] 표 객체 선택에서는 고른 표를 직접 받는다(셀 블록 문맥이 없다).
++  const ctx = tableRef ?? this.cursor.getCellTableContext();
+   if (!ctx) return;
+ 
+   const DELTA = 200; // 1 키스트로크 당 200 HWPUNIT
+diff --git a/rhwp-studio/src/ui/table-cell-props-dialog.ts b/rhwp-studio/src/ui/table-cell-props-dialog.ts
+--- a/rhwp-studio/src/ui/table-cell-props-dialog.ts
++++ b/rhwp-studio/src/ui/table-cell-props-dialog.ts
+@@ -1,7 +1,7 @@
+ import { ModalDialog } from './dialog';
+ import { appendSvgMarkup } from './dom-utils';
+ import type { WasmBridge } from '@/core/wasm-bridge';
+-import type { CellProperties, TableProperties } from '@/core/types';
++import type { CellBbox, CellProperties, TableProperties } from '@/core/types';
+ import type { EventBus } from '@/core/event-bus';
+ import type { CommandServices } from '@/command/types';
+ 
+@@ -130,6 +130,10 @@
+   private tableProps!: TableProperties;
+   /** undo 기록 라우팅용 (없으면 wasm 직접 호출 fallback). */
+   private services: CommandServices | undefined;
++  /** [wenote] F5 셀 블록 범위. 있으면 바꾼 셀 항목만 범위의 다른 칸에도 적용한다. */
++  private selectionRange: { startRow: number; startCol: number; endRow: number; endCol: number } | null;
++  /** [wenote] 대화상자를 연 직후의 셀 항목 값. 바꾼 항목을 가려내는 기준이다. */
++  private initialCellProps: Record<string, unknown> | null = null;
+ 
+   constructor(
+     wasm: WasmBridge,
+@@ -138,6 +142,7 @@
+     cellIdx: number,
+     mode: 'table' | 'cell' = 'cell',
+     services?: CommandServices,
++    selectionRange: { startRow: number; startCol: number; endRow: number; endCol: number } | null = null,
+   ) {
+     super(i18nText('dialog.tableCellProps.mmToHwp16.title'), 480);
+     this.wasm = wasm;
+@@ -146,6 +151,7 @@
+     this.cellIdx = cellIdx;
+     this.mode = mode;
+     this.services = services;
++    this.selectionRange = selectionRange;
+   }
+ 
+   show(): void {
+@@ -156,6 +162,62 @@
+     this.cellProps = this.wasm.getCellProperties(sec, ppi, ci, this.cellIdx);
+     this.tableProps = this.wasm.getTableProperties(sec, ppi, ci);
+     this.populateFields();
++    this.initialCellProps = this.collectCellProps();
++  }
++
++  /** [wenote] 셀 탭·여백 탭에서 지금 고른 셀 항목 값. onConfirm과 바꾼 항목 비교가 함께 쓴다. */
++  private collectCellProps(): Record<string, unknown> {
++    const newCellProps: Record<string, unknown> = {};
++    if (this.cellApplySizeCheck.checked) {
++      newCellProps.width = mmToHwpunit(parseFloat(this.cellWidthInput.value) || 0);
++      newCellProps.height = mmToHwpunit(parseFloat(this.cellHeightInput.value) || 0);
++    }
++    newCellProps.applyInnerMargin = this.cellPaddingCheck.checked;
++    if (this.cellPaddingCheck.checked) {
++      newCellProps.paddingLeft = mmToHwp16(parseFloat(this.cellPaddingInputs['left'].value) || 0);
++      newCellProps.paddingRight = mmToHwp16(parseFloat(this.cellPaddingInputs['right'].value) || 0);
++      newCellProps.paddingTop = mmToHwp16(parseFloat(this.cellPaddingInputs['top'].value) || 0);
++      newCellProps.paddingBottom = mmToHwp16(parseFloat(this.cellPaddingInputs['bottom'].value) || 0);
++    }
++    const activeVAlign = this.cellVAlignBtns.findIndex(b => b.classList.contains('active'));
++    if (activeVAlign >= 0) newCellProps.verticalAlign = activeVAlign;
++    const activeTextDir = this.cellTextDirBtns.findIndex(b => b.classList.contains('active'));
++    if (activeTextDir >= 0) newCellProps.textDirection = activeTextDir;
++    newCellProps.isHeader = this.cellHeaderCheck.checked;
++    newCellProps.cellProtect = this.cellProtectCheck.checked;
++    newCellProps.fieldName = this.cellFieldNameInput.value;
++    newCellProps.editableInForm = this.cellEditableCheck.checked;
++    return newCellProps;
++  }
++
++  /** [wenote] 블록의 다른 칸에 줄 값: 대화상자를 연 뒤 바꾼 항목만. 안쪽 여백을 바꾸면 여백 적용 여부도 함께 준다. */
++  private changedCellProps(next: Record<string, unknown>): Record<string, unknown> {
++    const before = this.initialCellProps ?? {};
++    const changed: Record<string, unknown> = {};
++    for (const [key, value] of Object.entries(next)) {
++      if (JSON.stringify(before[key]) !== JSON.stringify(value)) changed[key] = value;
++    }
++    if (Object.keys(changed).some((key) => key.startsWith('padding'))) changed.applyInnerMargin = next.applyInnerMargin;
++    // 셀 이름은 칸마다 달라야 하므로 여러 칸에 같은 이름을 복사하지 않는다.
++    delete changed.fieldName;
++    return changed;
++  }
++
++  /** [wenote] 블록 범위에 걸친 칸 번호(대화상자 기준 칸 제외). 합친 칸은 한 번만 센다. */
++  private otherSelectedCells(): number[] {
++    const range = this.selectionRange;
++    if (!range) return [];
++    const { sec, ppi, ci } = this.tableCtx;
++    const indices = new Set<number>();
++    let bboxes: CellBbox[] = [];
++    try { bboxes = this.wasm.getTableCellBboxes(sec, ppi, ci); } catch { return []; }
++    for (const bbox of bboxes) {
++      const endRow = bbox.row + Math.max(1, bbox.rowSpan) - 1;
++      const endCol = bbox.col + Math.max(1, bbox.colSpan) - 1;
++      if (bbox.row <= range.endRow && endRow >= range.startRow && bbox.col <= range.endCol && endCol >= range.startCol) indices.add(bbox.cellIdx);
++    }
++    indices.delete(this.cellIdx);
++    return [...indices];
+   }
+ 
+   protected createBody(): HTMLElement {
+@@ -1357,26 +1419,7 @@
+     const { sec, ppi, ci } = this.tableCtx;
+ 
+     // 셀 속성 수정
+-    const newCellProps: Record<string, unknown> = {};
+-    if (this.cellApplySizeCheck.checked) {
+-      newCellProps.width = mmToHwpunit(parseFloat(this.cellWidthInput.value) || 0);
+-      newCellProps.height = mmToHwpunit(parseFloat(this.cellHeightInput.value) || 0);
+-    }
+-    newCellProps.applyInnerMargin = this.cellPaddingCheck.checked;
+-    if (this.cellPaddingCheck.checked) {
+-      newCellProps.paddingLeft = mmToHwp16(parseFloat(this.cellPaddingInputs['left'].value) || 0);
+-      newCellProps.paddingRight = mmToHwp16(parseFloat(this.cellPaddingInputs['right'].value) || 0);
+-      newCellProps.paddingTop = mmToHwp16(parseFloat(this.cellPaddingInputs['top'].value) || 0);
+-      newCellProps.paddingBottom = mmToHwp16(parseFloat(this.cellPaddingInputs['bottom'].value) || 0);
+-    }
+-    const activeVAlign = this.cellVAlignBtns.findIndex(b => b.classList.contains('active'));
+-    if (activeVAlign >= 0) newCellProps.verticalAlign = activeVAlign;
+-    const activeTextDir = this.cellTextDirBtns.findIndex(b => b.classList.contains('active'));
+-    if (activeTextDir >= 0) newCellProps.textDirection = activeTextDir;
+-    newCellProps.isHeader = this.cellHeaderCheck.checked;
+-    newCellProps.cellProtect = this.cellProtectCheck.checked;
+-    newCellProps.fieldName = this.cellFieldNameInput.value;
+-    newCellProps.editableInForm = this.cellEditableCheck.checked;
++    const newCellProps = this.collectCellProps();
+ 
+     // 셀 테두리/배경 (cell 모드에서는 테두리/배경 탭이 없으므로 스킵)
+     if (this.mode === 'table' && this.borderTarget === 'cell' && this.borderEdits) {
+@@ -1454,8 +1497,14 @@
+       }
+     }
+ 
++    // [wenote] 블록의 다른 칸에는 바꾼 셀 항목만 준다. 칸마다 다른 테두리·정렬을 첫 칸 값으로 덮지 않는다.
++    const otherCells = this.mode === 'cell' ? this.otherSelectedCells() : [];
++    const changedCellProps = otherCells.length ? this.changedCellProps(newCellProps) : {};
+     const applyProps = () => {
+       this.wasm.setCellProperties(sec, ppi, ci, this.cellIdx, newCellProps as Partial<CellProperties>);
++      if (Object.keys(changedCellProps).length) {
++        for (const cellIdx of otherCells) this.wasm.setCellProperties(sec, ppi, ci, cellIdx, changedCellProps as Partial<CellProperties>);
++      }
+       this.wasm.setTableProperties(sec, ppi, ci, newTableProps as Partial<TableProperties>);
+     };
+     // 표/셀 속성 변경도 undo 대상이다 — 편집 라우터를 통과시켜 스냅샷으로

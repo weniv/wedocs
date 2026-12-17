@@ -1,0 +1,91 @@
+diff --git a/rhwp-studio/src/engine/input-handler-mouse.ts b/rhwp-studio/src/engine/input-handler-mouse.ts
+index cc74b00..ac17fbf 100644
+--- a/rhwp-studio/src/engine/input-handler-mouse.ts
++++ b/rhwp-studio/src/engine/input-handler-mouse.ts
+@@ -1937,7 +1937,8 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
+       const edge = this.tableResizeRenderer.hitTestBorder(pageX, pageY, pageBboxes);
+       if (edge) {
+         this.container.style.cursor = edge.type === 'row' ? 'row-resize' : 'col-resize';
+-        this.tableResizeRenderer.showMarker(edge, pageBboxes, zoom);
++        // [wedocs] 한컴 한글처럼 표 선 위에서는 마우스 모양만 바꾸고 선을 칠하지 않는다
++        this.tableResizeRenderer.clear();
+         return;
+       }
+     }
+@@ -1983,7 +1984,8 @@ export function handleResizeHover(this: any, e: MouseEvent): void {
+   if (edge) {
+     hideProtectedCellHover(this);
+     this.container.style.cursor = edge.type === 'row' ? 'row-resize' : 'col-resize';
+-    this.tableResizeRenderer.showMarker(edge, pageBboxes, zoom);
++    // [wedocs] 한컴 한글처럼 표 선 위에서는 마우스 모양만 바꾸고 선을 칠하지 않는다
++    this.tableResizeRenderer.clear();
+   } else if (tableHit && isProtectedCellHit(this, tableHit)) {
+     this.tableResizeRenderer.clear();
+     showProtectedCellHover(this, e);
+diff --git a/rhwp-studio/src/engine/table-resize-renderer.ts b/rhwp-studio/src/engine/table-resize-renderer.ts
+index bac767a..621bc0c 100644
+--- a/rhwp-studio/src/engine/table-resize-renderer.ts
++++ b/rhwp-studio/src/engine/table-resize-renderer.ts
+@@ -31,6 +31,8 @@ export class TableResizeRenderer {
+   private marker: HTMLDivElement | null = null;
+   private static readonly MARKER_COLOR = 'rgba(0, 120, 215, 0.5)';
+   private static readonly MARKER_THICKNESS = 3;
++  /** [wedocs] 표 선을 끌 때 새 자리 점선 (한컴 한글과 같은 모양) */
++  private static readonly DRAG_LINE = '1px dashed #000';
+ 
+   constructor(
+     private container: HTMLElement,
+@@ -242,29 +244,29 @@ export class TableResizeRenderer {
+     const pageOffset = this.virtualScroll.getPageOffset(pageIndex);
+     const pageLeft = this.virtualScroll.getPageLeftResolved(pageIndex, contentWidth);
+ 
+-    const t = TableResizeRenderer.MARKER_THICKNESS;
+     const el = document.createElement('div');
+ 
+     if (type === 'row') {
+       const minX = Math.min(...markerRange.map(b => b.x));
+       const maxX = Math.max(...markerRange.map(b => b.x + b.w));
+       const left = pageLeft + minX * zoom;
+-      const top = pageOffset + position * zoom - t / 2;
++      const top = pageOffset + position * zoom;
+       const width = (maxX - minX) * zoom;
++      // [wedocs] 한컴 한글처럼 끌 때는 가는 점선으로 새 자리를 보인다
+       el.style.cssText =
+         `position:absolute;left:${left}px;top:${top}px;` +
+-        `width:${width}px;height:${t}px;` +
+-        `background:${TableResizeRenderer.MARKER_COLOR};pointer-events:none;`;
++        `width:${width}px;height:0;` +
++        `border-top:${TableResizeRenderer.DRAG_LINE};pointer-events:none;`;
+     } else {
+       const minY = Math.min(...markerRange.map(b => b.y));
+       const maxY = Math.max(...markerRange.map(b => b.y + b.h));
+-      const left = pageLeft + position * zoom - t / 2;
++      const left = pageLeft + position * zoom;
+       const top = pageOffset + minY * zoom;
+       const height = (maxY - minY) * zoom;
+       el.style.cssText =
+         `position:absolute;left:${left}px;top:${top}px;` +
+-        `width:${t}px;height:${height}px;` +
+-        `background:${TableResizeRenderer.MARKER_COLOR};pointer-events:none;`;
++        `width:0;height:${height}px;` +
++        `border-left:${TableResizeRenderer.DRAG_LINE};pointer-events:none;`;
+     }
+ 
+     this.layer.appendChild(el);
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index 98ae029..ce78ca3 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -63,9 +63,9 @@
+ .kodocs-shell ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--grayLv2); background-clip: padding-box; }
+ .kodocs-shell ::-webkit-scrollbar-track { background: transparent; }
+ .kodocs-shell ::selection { background: var(--selection-fill); }
+-.kodocs-shell .caret { background: var(--primary) !important; }
+-/* 조합 중인 글자는 Canvas 글자가 비치도록 옅은 파랑 상자만 (깜박이지 않음) */
+-.kodocs-shell .caret-composition { background: #2e6ff247 !important; }
++/* 캐럿은 한컴 한글·Word처럼 검정 (rhwp 기본값). 조합 중인 글자는 한글처럼 반전 상자:
++   흰 상자를 difference로 겹쳐 Canvas에 그려진 글자 그대로 흰 글자·검은 바탕이 된다 (깜박이지 않음) */
++.kodocs-shell .caret-composition { background: #fff !important; mix-blend-mode: difference; }
+ .kodocs-shell .selection-highlight { background: #2e6ff229 !important; }
+ .kodocs-shell #scroll-container { background: var(--desk); }
+ .kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { box-shadow: none; outline: 1px solid var(--grayLv2); }

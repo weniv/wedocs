@@ -1,0 +1,157 @@
+diff --git a/rhwp-studio/src/command/commands/page.ts b/rhwp-studio/src/command/commands/page.ts
+index 905adca..1249aa6 100644
+--- a/rhwp-studio/src/command/commands/page.ts
++++ b/rhwp-studio/src/command/commands/page.ts
+@@ -416,9 +416,14 @@ export const pageCommands: CommandDef[] = [
+   {
+     id: 'page:insert-field-pagenum',
+     label: t('command.page.insertFieldPagenum.registryLabel'),
+     canExecute: (ctx) => ctx.hasDocument,
+-    execute(services) { insertHfField(services, 1); },
++    execute(services) {
++      const ih = services.getInputHandler();
++      if (!ih) return;
++      if (!(ih as any).cursor?.isInHeaderFooter()) enterHeaderFooterEditing(services, false);
++      insertHfField(services, 1);
++    },
+   },
+   {
+     id: 'page:insert-field-totalpage',
+     label: t('command.page.insertFieldTotalpage.registryLabel'),
+diff --git a/rhwp-studio/src/command/commands/table.ts b/rhwp-studio/src/command/commands/table.ts
+index db2b8bf..1de6898 100644
+--- a/rhwp-studio/src/command/commands/table.ts
++++ b/rhwp-studio/src/command/commands/table.ts
+@@ -111,8 +111,51 @@ function isCellInRange(cell: { row: number; col: number }, range: CellRange): bo
+   return cell.row >= range.startRow && cell.row <= range.endRow &&
+     cell.col >= range.startCol && cell.col <= range.endCol;
+ }
+ 
++/** 저장 가능한 표 격자의 줄/칸 크기를 맞춘다. 고른 칸이 없으면 표 전체가 대상이다. */
++function equalizeCellSize(services: CommandServices, axis: 'width' | 'height'): void {
++  const ih = services.getInputHandler();
++  const ref = ih?.getSelectedTableRef() ?? ih?.getCellTableContext();
++  if (!ih || !ref) return;
++  const { sec, ppi, ci, cellPath } = ref;
++  const nested = (cellPath?.length ?? 0) > 1;
++  const path = JSON.stringify(cellPath ?? []);
++  const dims = nested ? services.wasm.getTableDimensionsByPath(sec, ppi, path) : services.wasm.getTableDimensions(sec, ppi, ci);
++  const cells = Array.from({ length: dims.cellCount }, (_, index) => {
++    const targetPath = cellPath?.map((entry, i) => i === cellPath.length - 1 ? { ...entry, cellIndex: index } : entry);
++    return { index,
++      info: nested ? services.wasm.getCellInfoByPath(sec, ppi, JSON.stringify(targetPath)) : services.wasm.getCellInfo(sec, ppi, ci, index),
++      props: nested ? services.wasm.getCellPropertiesByPath(sec, ppi, path, index) : services.wasm.getCellProperties(sec, ppi, ci, index) };
++  });
++  const horizontal = axis === 'width';
++  const count = horizontal ? dims.colCount : dims.rowCount;
++  const sizes = Array.from({ length: count }, () => 200);
++  for (const { info, props } of cells) {
++    const first = horizontal ? info.col : info.row, span = horizontal ? info.colSpan : info.rowSpan;
++    for (let i = first; i < first + span; i++) sizes[i] = Math.max(sizes[i], Math.round(props[axis] / span));
++  }
++  const range = ih.isInCellSelectionMode() ? ih.getSelectedCellRange() : null;
++  const start = range ? horizontal ? range.startCol : range.startRow : 0;
++  const end = range ? horizontal ? range.endCol : range.endRow : count - 1;
++  const selected = sizes.slice(start, end + 1);
++  if (selected.length < 2) return;
++  const total = selected.reduce((sum, value) => sum + value, 0);
++  const base = horizontal ? Math.floor(total / selected.length) : Math.max(...selected);
++  for (let i = start; i <= end; i++) sizes[i] = base + (horizontal && i - start < total % selected.length ? 1 : 0);
++  const updates = cells.map(({ index, info, props }) => {
++    const first = horizontal ? info.col : info.row, span = horizontal ? info.colSpan : info.rowSpan;
++    const size = sizes.slice(first, first + span).reduce((sum, value) => sum + value, 0);
++    return { cellIdx: index, [horizontal ? 'widthDelta' : 'heightDelta']: size - props[axis] };
++  }).filter(update => Object.values(update).slice(1).some(value => value !== 0));
++  if (!updates.length) return;
++  ih.executeOperation({ kind: 'snapshot', operationType: 'objectProps', operation: (wasm) => {
++    const result = nested ? wasm.resizeTableCellsByPath(sec, ppi, path, updates) : wasm.resizeTableCells(sec, ppi, ci, updates);
++    if (!result.ok) throw new Error('셀 크기를 맞추지 못했어요.');
++    return ih.getCursorPosition();
++  } });
++}
++
+ function stub(id: string, label: string, icon?: string, shortcut?: string): CommandDef {
+   return {
+     id,
+     label,
+@@ -976,17 +1019,17 @@ export const tableCommands: CommandDef[] = [
+   {
+     id: 'table:cell-height-equal',
+     label: t('command.table.cellHeightEqual.label'),
+     shortcutLabel: 'H',
+-    canExecute: localTableGeometryCanPersist,
+-    execute() {},
++    canExecute: (ctx) => ctx.inTable || ctx.inCellSelectionMode || ctx.inTableObjectSelection,
++    execute(services) { equalizeCellSize(services, 'height'); },
+   },
+   {
+     id: 'table:cell-width-equal',
+     label: t('command.table.cellWidthEqual.label'),
+     shortcutLabel: 'W',
+-    canExecute: localTableGeometryCanPersist,
+-    execute() {},
++    canExecute: (ctx) => ctx.inTable || ctx.inCellSelectionMode || ctx.inTableObjectSelection,
++    execute(services) { equalizeCellSize(services, 'width'); },
+   },
+   {
+     id: 'table:formula',
+     label: t('command.table.formula.registryLabel'),
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index fd730f4..b160ef6 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2035,8 +2035,15 @@ const checkKodocsVersion = (expected: unknown) => {
+ };
+ 
+ let kodocsCurrentPage = 0;
+ let kodocsShellCache: Record<string, unknown> | null = null;
++let kodocsHeaderFooterMode: 'header' | 'footer' | null = null;
++eventBus.on('headerFooterModeChanged', (payload) => {
++  const state = parseHeaderFooterModeChanged(payload);
++  kodocsHeaderFooterMode = state === 'none' ? null : state.mode;
++  kodocsShellCache = null;
++});
++eventBus.on('document-swapped', () => { kodocsHeaderFooterMode = null; });
+ eventBus.on('current-page-changed', (page) => { kodocsCurrentPage = Number(page) || 0; });
+ function getKodocsShellState(): Record<string, unknown> {
+   if (kodocsShellCache) return kodocsShellCache;
+   const ctx = getContext();
+@@ -2055,8 +2062,10 @@ function getKodocsShellState(): Record<string, unknown> {
+     inTable: ctx.inTable || ctx.inCellSelectionMode || ctx.inTableObjectSelection,
+     cellBlock: ctx.hasMultiCellSelection, merged: ctx.inTable || ctx.inCellSelectionMode,
+     currentPage: Math.min(wasm.pageCount, kodocsCurrentPage + 1), pageCount: wasm.pageCount,
+     zoom: Math.round(ctx.zoom * 100), showMarginGuides: getPageMarginGuidesShown(),
++    showControlCodes: ctx.showControlCodes, showParagraphMarks: ctx.showParagraphMarks,
++    headerFooterMode: kodocsHeaderFooterMode,
+   };
+ }
+ 
+ installEmbedRuntime({
+@@ -2076,9 +2085,10 @@ installEmbedRuntime({
+       queueMicrotask(() => { queued = false; if (active) listener(); });
+     };
+     const off = ['document-mutated', 'document-dirty-changed', 'document-swapped', 'command-state-changed',
+       'cursor-format-changed', 'cursor-para-changed', 'cursor-style-changed', 'cursor-cell-changed',
+-      'current-page-changed', 'zoom-level-display', 'table-object-selection-changed'].map(name => eventBus.on(name, changed));
++      'current-page-changed', 'zoom-level-display', 'table-object-selection-changed',
++      'document-view-changed', 'headerFooterModeChanged'].map(name => eventBus.on(name, changed));
+     return () => { active = false; off.forEach(stop => stop()); };
+   },
+   handlers: {
+     async kodocs(operation, params) {
+diff --git a/rhwp-studio/src/view/canvas-view.ts b/rhwp-studio/src/view/canvas-view.ts
+index dd1f1b9..135c221 100644
+--- a/rhwp-studio/src/view/canvas-view.ts
++++ b/rhwp-studio/src/view/canvas-view.ts
+@@ -556,9 +556,10 @@ export class CanvasView {
+       this.pageMovement.direction,
+       viewport.height,
+     );
+     this.scrollContent.style.height = `${this.virtualScroll.getTotalHeight()}px`;
+-    this.scrollContent.style.width = `${this.virtualScroll.getTotalWidth()}px`;
++    // 쪽·커서·선택 영역이 같은 원점을 쓴다. 넓은 창에서 auto margin의 별도 이동을 없앤다.
++    this.scrollContent.style.width = `${Math.max(this.virtualScroll.getTotalWidth(), viewport.width)}px`;
+     this.layoutViewportSize = viewport;
+ 
+     // 그리드 모드 CSS 클래스 토글
+     this.scrollContent.classList.toggle('grid-mode', this.virtualScroll.isGridMode());

@@ -1,0 +1,49 @@
+# 웹판 올리기: web 폴더에서  docker compose up -d --build
+# 앞단의 Traefik(traefik-network, websecure, myresolver)이 https로 이어 준다. 주소는 .env의 WEDOCS_HOST.
+# https여야 Chrome·Edge가 연 파일에 그대로 저장한다 (File System Access API).
+# 프로젝트 이름을 박아 둔다. 없으면 폴더 이름(web)이 되어, 같은 web/ 폴더를 쓰는 다른 프로젝트(wenote·wepdf 웹판)와 섞인다.
+name: wedocs
+
+services:
+  wedocs:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    image: wedocs-web:latest
+    container_name: wedocs
+    restart: unless-stopped
+    mem_limit: 256m
+    networks:
+      - traefik-network
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-network
+      - traefik.http.routers.wedocs.rule=Host(`${WEDOCS_HOST:-wedocs.weniv.co.kr}`)
+      - traefik.http.routers.wedocs.entrypoints=websecure
+      - traefik.http.routers.wedocs.tls=true
+      - traefik.http.routers.wedocs.tls.certresolver=myresolver
+      - traefik.http.services.wedocs.loadbalancer.server.port=80
+      # 옛 이름 wenote kodocs의 주소(wenote-kodocs.weniv.co.kr)는 한동안 그대로 연다: 최근 문서·자동 보관본이 브라우저의 그 주소에 남아 있어
+      # 곧바로 넘기면 사용자가 꺼내지 못한다. 화면이 새 주소를 알리고(web/client/host/main.js offerNewAddress), 옮겨 간 뒤 아래 wedocs-old로 넘긴다.
+      - traefik.http.routers.wedocs-former.rule=Host(`wenote-kodocs.weniv.co.kr`)
+      - traefik.http.routers.wedocs-former.entrypoints=websecure
+      - traefik.http.routers.wedocs-former.tls=true
+      - traefik.http.routers.wedocs-former.tls.certresolver=myresolver
+      - traefik.http.routers.wedocs-former.service=wedocs
+      # 그 전의 주소(wenote-kodocs.wenivops.co.kr)로 오면 같은 경로의 새 주소로 영구 이동(301)한다
+      - traefik.http.routers.wedocs-old.rule=Host(`wenote-kodocs.wenivops.co.kr`)
+      - traefik.http.routers.wedocs-old.entrypoints=websecure
+      - traefik.http.routers.wedocs-old.tls=true
+      - traefik.http.routers.wedocs-old.tls.certresolver=myresolver
+      - traefik.http.routers.wedocs-old.middlewares=wedocs-moved
+      - traefik.http.routers.wedocs-old.service=wedocs
+      - traefik.http.middlewares.wedocs-moved.redirectregex.regex=^https?://[^/]+(.*)
+      - traefik.http.middlewares.wedocs-moved.redirectregex.replacement=https://${WEDOCS_HOST:-wedocs.weniv.co.kr}$${1}
+      - traefik.http.middlewares.wedocs-moved.redirectregex.permanent=true
+    # Traefik 없이 서버 포트로 바로 열려면 아래를 켠다 (https가 아니면 그 자리에 저장이 꺼지고 내려받기로 저장한다)
+    # ports:
+    #   - "8097:80"
+
+networks:
+  traefik-network:
+    external: true

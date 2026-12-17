@@ -1,0 +1,273 @@
+diff --git a/rhwp-studio/index.html b/rhwp-studio/index.html
+index 605b60b..c039166 100644
+--- a/rhwp-studio/index.html
++++ b/rhwp-studio/index.html
+@@ -13,7 +13,7 @@
+   <script src="/locale-init.js"></script>
+   <link rel="icon" href="/favicon.ico" />
+   <link rel="apple-touch-icon" href="/icons/icon-256.png" />
+-  <title>rhwp-studio</title>
++  <title>kodocs 한글 문서</title>
+   <link rel="stylesheet" href="/src/style.css" />
+ </head>
+ <body>
+diff --git a/rhwp-studio/src/command/commands/table.ts b/rhwp-studio/src/command/commands/table.ts
+index 0437f55..db2b8bf 100644
+--- a/rhwp-studio/src/command/commands/table.ts
++++ b/rhwp-studio/src/command/commands/table.ts
+@@ -364,7 +364,11 @@ export const tableCommands: CommandDef[] = [
+         // 있어, 복원하지 않으면 직후 F5 등이 브라우저 기본동작으로 빠진다 (#1140)
+         (ih2 as any).textarea?.focus();
+       };
+-      dialog.show(params?.anchorEl as HTMLElement | undefined);
++      // 바깥 도구 막대에서 크기를 고른 경우 같은 편집·실행 취소 경로로 바로 넣는다.
++      const rows = Number(params?.rows), cols = Number(params?.cols);
++      if (Number.isInteger(rows) && rows >= 1 && rows <= 100 && Number.isInteger(cols) && cols >= 1 && cols <= 100) {
++        dialog.onApply(rows, cols);
++      } else dialog.show(params?.anchorEl as HTMLElement | undefined);
+     },
+   },
+   {
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index 092462d..25f1f5f 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -5883,7 +5883,7 @@ export class InputHandler {
+   toggleNumbering(): void {
+     try {
+       const props = this.getParaProperties();
+-      if (props.headType && props.headType !== 'None') {
++      if (props.headType === 'Number' || props.headType === 'Outline') {
+         // 번호 해제
+         this.applyParaFormat({ headType: 'None' } as Partial<import('@/core/types').ParaProperties>);
+       } else {
+@@ -5957,6 +5957,18 @@ export class InputHandler {
+     return this.getCharPropertiesAtCursor();
+   }
+ 
++  /** 바깥 도구 막대도 F5 블록과 다음 입력의 예약 서식을 보여 준다. */
++  getToolbarCharProperties(): CharProperties {
++    const block = this.getSelectedCellBlock();
++    if (block) return this.getCharPropertiesAtCellBlockAnchor(block);
++    return { ...this.getCharPropertiesAtCursor(), ...(!this.hasSelection() ? this.getPendingCharShape() : {}) };
++  }
++
++  /** 바깥 팝오버의 선택기에 초점을 둔 채 같은 서식 명령을 쓴다. */
++  applyToolbarCharProperties(props: Partial<CharProperties>): void {
++    this.applyCharFormat(props);
++  }
++
+   /** 문단 모양 대화상자용: 커서 위치의 문단 서식 조회 (커맨드 시스템용) */
+   getParaProperties(): ParaProperties {
+     // 머리말/꼬리말 모드
+diff --git a/rhwp-studio/src/main.ts b/rhwp-studio/src/main.ts
+index 05cbaff..258f837 100644
+--- a/rhwp-studio/src/main.ts
++++ b/rhwp-studio/src/main.ts
+@@ -2033,6 +2033,31 @@ const checkKodocsVersion = (expected: unknown) => {
+   }
+ };
+ 
++let kodocsCurrentPage = 0;
++let kodocsShellCache: Record<string, unknown> | null = null;
++eventBus.on('current-page-changed', (page) => { kodocsCurrentPage = Number(page) || 0; });
++function getKodocsShellState(): Record<string, unknown> {
++  if (kodocsShellCache) return kodocsShellCache;
++  const ctx = getContext();
++  const char = inputHandler?.getToolbarCharProperties() ?? {};
++  const para = inputHandler?.getParaProperties() ?? {};
++  const shade = char.shadeColor?.toLowerCase();
++  return kodocsShellCache = {
++    bold: !!char.bold, italic: !!char.italic, underline: !!char.underline,
++    strike: !!char.strikethrough, supscript: !!char.superscript, subscript: !!char.subscript,
++    color: char.textColor || '#000000', highlight: !!shade && shade !== '#ffffff' && shade !== 'none',
++    font: char.fontFamilies?.[0] || char.fontFamily || '', size: (char.fontSize ?? 1000) / 100,
++    docFonts: currentDocumentFonts, styles: wasm.getStyleList().map(({ id, name }) => ({ id, name })),
++    style: inputHandler?.getCurrentStyleId() ?? 0,
++    align: (para.alignment || 'justify').toUpperCase(), lineSpacing: para.lineSpacing ?? 160,
++    list: para.headType === 'Bullet' ? 'bullet' : para.headType === 'Number' ? 'number' : null,
++    inTable: ctx.inTable || ctx.inCellSelectionMode || ctx.inTableObjectSelection,
++    cellBlock: ctx.hasMultiCellSelection, merged: ctx.inTable || ctx.inCellSelectionMode,
++    currentPage: Math.min(wasm.pageCount, kodocsCurrentPage + 1), pageCount: wasm.pageCount,
++    zoom: Math.round(ctx.zoom * 100),
++  };
++}
++
+ installEmbedRuntime({
+   hostWindow: window,
+   parentWindow: window.parent,
+@@ -2044,11 +2069,14 @@ installEmbedRuntime({
+   subscribeStateChanged: (listener) => {
+     let queued = false, active = true;
+     const changed = () => {
++      kodocsShellCache = null;
+       if (queued) return;
+       queued = true;
+       queueMicrotask(() => { queued = false; if (active) listener(); });
+     };
+-    const off = ['document-mutated', 'document-dirty-changed', 'document-swapped'].map(name => eventBus.on(name, changed));
++    const off = ['document-mutated', 'document-dirty-changed', 'document-swapped', 'command-state-changed',
++      'cursor-format-changed', 'cursor-para-changed', 'cursor-style-changed', 'cursor-cell-changed',
++      'current-page-changed', 'zoom-level-display', 'table-object-selection-changed'].map(name => eventBus.on(name, changed));
+     return () => { active = false; off.forEach(stop => stop()); };
+   },
+   handlers: {
+@@ -2065,7 +2093,29 @@ installEmbedRuntime({
+         }
+         case 'state': return { ...documentAgent?.getDocumentVersion(),
+           canUndo: inputHandler?.canUndo() ?? false, canRedo: inputHandler?.canRedo() ?? false,
+-          historySessions: true, composing: inputHandler?.isComposingText() ?? false };
++          historySessions: true, composing: inputHandler?.isComposingText() ?? false,
++          shell: getKodocsShellState() };
++        case 'format': {
++          if (!inputHandler || !getContext().isEditable || editMode === 'form') return { ok: false, reason: 'disabled' };
++          const { name, value } = params;
++          if (name === 'font' && typeof value === 'string' && value.trim() && value.length <= 200) {
++            const fontId = wasm.findOrCreateFontId(value);
++            if (fontId < 0) throw new Error('글꼴을 찾지 못했어요.');
++            inputHandler.applyToolbarCharProperties({ fontId, fontFamily: value, fontFamilies: Array(7).fill(value) });
++          } else if (name === 'size' && typeof value === 'number' && value >= 1 && value <= 1000) {
++            inputHandler.applyToolbarCharProperties({ fontSize: Math.round(value * 100) });
++          } else if (name === 'color' && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) {
++            inputHandler.applyToolbarCharProperties({ textColor: value });
++          } else if (name === 'format:highlight') {
++            const shade = inputHandler.getToolbarCharProperties().shadeColor?.toLowerCase();
++            inputHandler.applyToolbarCharProperties({ shadeColor: shade && shade !== '#ffffff' ? '#ffffff' : '#fff59d' });
++          } else if (name === 'format:indent' || name === 'format:outdent') {
++            const para = inputHandler.getParaProperties();
++            inputHandler.applyParaPropsAtCursor({ marginLeft: Math.max(0, Math.round((para.marginLeft ?? 0) * 150) + (name === 'format:indent' ? 1200 : -1200)) });
++          } else throw new Error('서식 값을 확인해 주세요.');
++          eventBus.emit('command-state-changed');
++          return { ok: true };
++        }
+         case 'captureSession': {
+           checkKodocsVersion(params.expectedVersion);
+           if (!inputHandler) throw new Error('편집기가 준비되지 않았어요.');
+@@ -2232,6 +2282,10 @@ installEmbedRuntime({
+     async pluginUnload(id) { await initPromise; await plugins.unload(id); return { ok: true }; },
+     async pluginInvoke(id, method, args) { await initPromise; return plugins.invoke(id, method, args); },
+     async chromeGet() { return getChromeVisibility(); },
+-    async chromeSet(next) { return setChromeVisibility(next as Partial<ChromeVisibility>); },
++    async chromeSet(next) {
++      const visibility = setChromeVisibility(next as Partial<ChromeVisibility>);
++      document.documentElement.classList.toggle('kodocs-shell', !visibility.menu && !visibility.toolbar && !visibility.statusbar);
++      return visibility;
++    },
+   },
+ });
+diff --git a/rhwp-studio/src/style.css b/rhwp-studio/src/style.css
+index fec98df..706e76b 100644
+--- a/rhwp-studio/src/style.css
++++ b/rhwp-studio/src/style.css
+@@ -28,6 +28,7 @@
+ @import './styles/theme-flat.css';
+ @import './styles/theme-oldschool.css';
+ @import './styles/skin-onboarding.css';
++@import './styles/kodocs-shell.css';
+ 
+ /* ── 브리지 창 제어 (chrome-v1) ──────────────────────────────
+    표시만 끈다. 커맨드 레지스트리와 단축키는 그대로 살아 있어 외부 JS 제어가 계속 동작한다. */
+@@ -36,6 +37,14 @@
+ .rhwp-chrome-no-toolbar #style-bar { display: none; }
+ .rhwp-chrome-no-status #status-bar { display: none; }
+ 
++.rhwp-chrome-no-toolbar #h-ruler,
++.rhwp-chrome-no-toolbar #v-ruler,
++.rhwp-chrome-no-toolbar #ruler-corner { display: none; }
++.rhwp-chrome-no-toolbar #editor-area {
++  grid-template-columns: minmax(0, 1fr);
++  grid-template-rows: minmax(0, 1fr);
++}
++
+ /* ── 도구 상자 보이기/숨기기 (보기 > 도구 상자) ──────────────
+    숨김만 표현한다. 값은 저장된 설정에서 오고, public/theme-init.js 가 번들보다 먼저
+    찍어 첫 페인트부터 숨긴 상태로 그린다(깜빡임 방지). 동기화는 view/toolbox-visibility.ts. */
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+new file mode 100644
+index 0000000..b5e4fec
+--- /dev/null
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -0,0 +1,45 @@
++/* kodocs의 대화상자·오른쪽 클릭 메뉴. 문서 안 글꼴과 색은 건드리지 않는다. */
++@font-face { font-family: Pretendard; src: url('/fonts/Pretendard-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
++@font-face { font-family: Pretendard; src: url('/fonts/Pretendard-SemiBold.woff2') format('woff2'); font-weight: 600; font-display: swap; }
++:root.kodocs-shell {
++  color-scheme: light;
++  --font-family-ui: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
++  --ui-bg: #f3f5fa;
++  --ui-surface: #fff;
++  --ui-surface-raised: #fff;
++  --ui-surface-muted: #f3f5fa;
++  --ui-border: #d9dbe0;
++  --ui-border-light: #d9dbe0;
++  --ui-border-subtle: #d9dbe0;
++  --ui-border-strong: #d9dbe0;
++  --ui-text: #121314;
++  --ui-text-secondary: #47494d;
++  --ui-text-muted: #6c7074;
++  --ui-hover: #f3f5fa;
++  --ui-selected: #dee8ff;
++  --ui-accent-bg: #f3f5fa;
++  --accent-primary: #2e6ff2;
++  --accent-strong: #2861d2;
++  --accent-subtle: #d9dbe0;
++  --focus-ring: #2e6ff2;
++  --doc-workspace: #e4e6ea;
++  --shadow-dropdown: 0 4px 16px #12131414;
++}
++.kodocs-shell .context-menu {
++  min-width: 220px;
++  padding: 6px;
++  border: 1px solid var(--ui-border);
++  border-radius: 10px;
++  background: #fff;
++  box-shadow: var(--shadow-dropdown);
++  font-family: var(--font-family-ui);
++}
++.kodocs-shell .context-menu .md-item { min-height: 32px; padding: 7px 10px; border-radius: 6px; }
++.kodocs-shell .context-menu .md-icon,
++.kodocs-shell .context-menu [class*='icon-'] { display: none; }
++.kodocs-shell .dialog-wrap { border-radius: 12px; overflow: hidden; box-shadow: none; font-family: var(--font-family-ui); }
++.kodocs-shell .dialog-title { padding: 14px 18px; background: #fff; border-bottom: 1px solid var(--ui-border); font-weight: 600; }
++.kodocs-shell .dialog-body { padding: 18px; }
++.kodocs-shell .dialog-wrap :is(button, input, select, textarea) { border-radius: 6px; font-family: var(--font-family-ui); }
++.kodocs-shell .dialog-wrap :is(input, select) { min-height: 28px; }
++.kodocs-shell .context-menu .md-item:hover:not(.disabled) { background: var(--ui-hover); color: var(--ui-text); }
+diff --git a/rhwp-studio/src/ui/context-menu.ts b/rhwp-studio/src/ui/context-menu.ts
+index c2b6a07..5e103da 100644
+--- a/rhwp-studio/src/ui/context-menu.ts
++++ b/rhwp-studio/src/ui/context-menu.ts
+@@ -30,6 +30,18 @@ export class ContextMenu {
+   show(x: number, y: number, items: ContextMenuItem[]): void {
+     this.hide();
+ 
++    // kodocs에서는 자주 쓰는 편집·표 명령만 보인다. 명령과 단축키는 그대로 둔다.
++    if (document.documentElement.classList.contains('kodocs-shell')) {
++      const common = new Set(['edit:cut', 'edit:copy', 'edit:paste', 'format:char-shape', 'format:para-shape',
++        'format:object-properties', 'insert:picture-props', 'insert:picture-delete',
++        'table:insert-row-col', 'table:delete-row-col', 'table:insert-row-above', 'table:insert-row-below', 'table:insert-col-left',
++        'table:insert-col-right', 'table:delete-row', 'table:delete-col', 'table:delete', 'table:cell-merge',
++        'table:cell-split', 'table:cell-props']);
++      const filtered = items.filter(item => item.type === 'separator' || common.has(item.commandId || ''));
++      items = filtered.filter((item, index) => item.type !== 'separator' ||
++        (index > 0 && index < filtered.length - 1 && filtered[index - 1].type !== 'separator'));
++    }
++
+     const menu = document.createElement('div');
+     menu.className = 'context-menu';
+ 
+diff --git a/rhwp-studio/src/ui/document-title.ts b/rhwp-studio/src/ui/document-title.ts
+index b55dfd6..9d8f43f 100644
+--- a/rhwp-studio/src/ui/document-title.ts
++++ b/rhwp-studio/src/ui/document-title.ts
+@@ -13,8 +13,8 @@ export function installDocumentTitle(
+   );
+   const update = () => {
+     document.title = bridge.hasLoadedDocument()
+-      ? (appModes.matches ? bridge.fileName : `${bridge.fileName} - rhwp-studio`)
+-      : 'rhwp-studio';
++      ? (appModes.matches ? bridge.fileName : `${bridge.fileName} - kodocs 한글 문서`)
++      : 'kodocs 한글 문서';
+   };
+   bridge.onFileNameChanged = update;
+   appModes.addEventListener('change', update);

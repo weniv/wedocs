@@ -1,0 +1,71 @@
+diff --git a/rhwp-studio/src/command/commands/insert.ts b/rhwp-studio/src/command/commands/insert.ts
+index 0753ce7..ce83472 100644
+--- a/rhwp-studio/src/command/commands/insert.ts
++++ b/rhwp-studio/src/command/commands/insert.ts
+@@ -545,6 +545,15 @@ export const insertCommands: CommandDef[] = [
+       changeZOrder(ih, ref, 'back');
+     },
+   },
++  // [wedocs] 본문과의 배치: 오른쪽 클릭 메뉴에서 글자처럼 취급·글 앞으로·글 뒤로 (그림 메뉴와 같은 조작, 되돌리기 한 번)
++  ...([['inline', '글자처럼 취급'], ['front', '글 앞으로'], ['behind', '글 뒤로']] as const).map(([layout, label]): CommandDef => ({
++    id: `insert:layout-${layout}`,
++    label,
++    canExecute: (ctx) => ctx.inPictureObjectSelection,
++    execute(services) {
++      services.getInputHandler()?.setSelectedObjectLayout(layout);
++    },
++  })),
+   {
+     id: 'insert:picture-delete',
+     label: t('command.insert.pictureDelete.label'),
+diff --git a/rhwp-studio/src/engine/input-handler-mouse.ts b/rhwp-studio/src/engine/input-handler-mouse.ts
+index 6027e37..cc74b00 100644
+--- a/rhwp-studio/src/engine/input-handler-mouse.ts
++++ b/rhwp-studio/src/engine/input-handler-mouse.ts
+@@ -1432,6 +1432,12 @@ export function onDblClick(this: any, e: MouseEvent): void {
+       this.promptAssignPictureImage(ref);
+       return;
+     }
++    // [wedocs] 그림·선·묶음 → 개체 속성 창 (한글처럼 두 번 누르면 배치·크기·위치를 고친다)
++    if (ref && (ref.type === 'image' || ref.type === 'line' || ref.type === 'group')) {
++      e.preventDefault();
++      this.dispatcher?.dispatch('insert:picture-props');
++      return;
++    }
+     // 수식 객체 → 수식 편집 대화상자
+     if (ref && ref.type === 'equation') {
+       e.preventDefault();
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index 465386a..e7e17aa 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -1934,6 +1934,16 @@ export class InputHandler {
+         { type: 'separator' },
+       );
+     }
++    // [wedocs] 본문과의 배치 (한글의 글 앞으로·글 뒤로). 도장을 글 위에 띄울 때 쓴다
++    if (ref?.type === 'image' || ref?.type === 'shape' || ref?.type === 'line' || ref?.type === 'group') {
++      const layout = this.getSelectedObjectState()?.layout;
++      items.push(
++        { type: 'command', commandId: 'insert:layout-inline', label: layout === 'inline' ? '✓ 글자처럼 취급' : '글자처럼 취급' },
++        { type: 'command', commandId: 'insert:layout-front', label: layout === 'front' ? '✓ 글 앞으로' : '글 앞으로' },
++        { type: 'command', commandId: 'insert:layout-behind', label: layout === 'behind' ? '✓ 글 뒤로' : '글 뒤로' },
++        { type: 'separator' },
++      );
++    }
+     items.push(
+       { type: 'command', commandId: 'insert:arrange-front', label: '맨 앞으로' },
+       { type: 'command', commandId: 'insert:arrange-forward', label: '앞으로' },
+diff --git a/rhwp-studio/src/ui/context-menu.ts b/rhwp-studio/src/ui/context-menu.ts
+index 17e53ec..a1dc6c3 100644
+--- a/rhwp-studio/src/ui/context-menu.ts
++++ b/rhwp-studio/src/ui/context-menu.ts
+@@ -36,6 +36,8 @@ export class ContextMenu {
+         'format:char-shape', 'format:para-shape', 'format:para-num-shape',
+         'table:border-each', 'table:border-one', 'table:cell-height-equal', 'table:cell-width-equal',
+         'format:object-properties', 'insert:picture-props', 'insert:picture-delete',
++        // [wedocs] 그림의 본문과의 배치 (패치 033)
++        'insert:layout-inline', 'insert:layout-front', 'insert:layout-behind',
+         'table:insert-row-col', 'table:delete-row-col', 'table:insert-row-above', 'table:insert-row-below', 'table:insert-col-left',
+         'table:insert-col-right', 'table:delete-row', 'table:delete-col', 'table:delete', 'table:cell-merge',
+         'table:cell-split', 'table:cell-props']);

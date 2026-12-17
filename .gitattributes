@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# 패치의 빈 문맥 줄에는 앞칸 하나가 필요하다.
+patches/rhwp-studio/*.patch whitespace=-blank-at-eol
+patches/rhwp-core/*.patch whitespace=-blank-at-eol

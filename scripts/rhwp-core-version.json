@@ -1,0 +1,6 @@
+{
+  "version": "0.8.7-wenote.8",
+  "rustToolchain": "1.93.1",
+  "wasmPackVersion": "0.15.0",
+  "wasmBindgenVersion": "0.2.127"
+}

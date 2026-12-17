@@ -1,0 +1,305 @@
+diff --git a/rhwp-studio/src/engine/input-handler-keyboard.ts b/rhwp-studio/src/engine/input-handler-keyboard.ts
+index 1a7d1d1..8463b02 100644
+--- a/rhwp-studio/src/engine/input-handler-keyboard.ts
++++ b/rhwp-studio/src/engine/input-handler-keyboard.ts
+@@ -424,9 +424,17 @@ function pastePlainText(this: any, text: string, hasSelection: boolean): void {
+   const insert = (wasm?: WasmBridge): DocumentPosition => {
+     const execute = (command: EditCommand) => {
+       if (!wasm) { this.executeOperation({ kind: 'command', command }); return; }
++      const beforePos = this.cursor.getPosition();
++      const keepFieldStartOutside = (command.type === 'insertText' || command.type === 'deleteText')
++        && this.isExitedFieldStartPosition(beforePos);
++      if (keepFieldStartOutside) wasm.clearActiveField();
+       try {
+-        this.cursor.moveTo(command.execute(wasm));
++        const newPos = command.execute(wasm);
++        this.cursor.moveTo(newPos);
+         this.cursor.resetPreferredX();
++        // 히스토리만 바깥 snapshot이 소유한다. 기존 command 라우터의 입력 문맥은 보존한다.
++        if (command.type === 'insertText') this.advancePendingCharShapeAnchor(beforePos, newPos);
++        if (keepFieldStartOutside) this.markCurrentFieldStartOutside();
+       } finally { command.discard?.(wasm); }
+     };
+     if (hasSelection) this.deleteSelection({ deferRecord: true });
+@@ -445,10 +453,57 @@ function pastePlainText(this: any, text: string, hasSelection: boolean): void {
+   if (hasSelection || text.includes('\n')) {
+     // 선택 삭제와 여러 줄 삽입을 한 snapshot에 넣어 붙여넣기 전체를 되돌린다.
+     const selection = this.cursor.getSelectionOrdered();
+-    this.executeOperation({ kind: 'snapshot', operationType: 'pastePlainText',
+-      selectionBefore: selection ? { ...selection, blockPhase: this.cursor.blockSelectionPhase() } : null,
+-      operation: (wasm: WasmBridge) => insert(wasm),
+-    });
++    const cursorBefore = this.cursor.getPosition();
++    const selectionBefore = this.cursor.getSelection();
++    const blockPhaseBefore = this.cursor.blockSelectionPhase();
++    const pendingBefore = this.pendingCharShape;
++    const pendingAnchorBefore = this.pendingCharShapeAnchor;
++    const fieldStartBefore = this.fieldStartExitKey;
++    const fieldEndBefore = this.fieldEndExitKey;
++    let operationFailed = false;
++    let operationError: unknown;
++    try {
++      this.executeOperation({ kind: 'snapshot', operationType: 'pastePlainText',
++        selectionBefore: selection ? { ...selection, blockPhase: blockPhaseBefore } : null,
++        operation: (wasm: WasmBridge) => {
++          try { return insert(wasm); }
++          catch (error) { operationFailed = true; operationError = error; throw error; }
++        },
++      });
++    } catch (error) {
++      // SnapshotCommand는 rollback 성공 시 원래 오류를 다시 던진다. rollback 실패는
++      // 새 AggregateError이므로 원문이 불확실할 때 이전 좌표/선택을 세우지 않는다.
++      if (operationFailed && Object.is(error, operationError)) {
++        try {
++          this.pendingCharShape = pendingBefore;
++          this.pendingCharShapeAnchor = pendingAnchorBefore;
++          this.fieldStartExitKey = fieldStartBefore;
++          this.fieldEndExitKey = fieldEndBefore;
++          this.cursor.clearSelection();
++          if (selectionBefore) {
++            const { anchor, focus } = selectionBefore;
++            if (anchor.parentParaIndex === undefined && focus.parentParaIndex === undefined) {
++              if (!this.cursor.selectRange(anchor, focus, blockPhaseBefore)) {
++                throw new Error('붙여넣기 실패 후 원래 선택 범위를 복원하지 못했습니다.');
++              }
++            } else {
++              // 셀 selectRange는 지원하지 않는다. 확인된 전체 문서 rollback 뒤에만
++              // 살아난 원래 경로를 쓴다. deleteSelection/insert/split은 F3 단계를 바꾸지 않는다.
++              this.cursor.moveTo(anchor);
++              this.cursor.setAnchor();
++              this.cursor.moveTo(focus);
++            }
++          } else {
++            this.cursor.moveTo(cursorBefore);
++          }
++          this.cursor.resetPreferredX();
++          this.updateCaret();
++        } catch (cursorError) {
++          throw new AggregateError([error, cursorError], '붙여넣기 문서 복구 후 입력 위치 복구에 실패했습니다.');
++        }
++      }
++      throw error;
++    }
+   } else {
+     insert();
+   }
+diff --git a/rhwp-studio/src/engine/input-handler.ts b/rhwp-studio/src/engine/input-handler.ts
+index cad860c..3283eaa 100644
+--- a/rhwp-studio/src/engine/input-handler.ts
++++ b/rhwp-studio/src/engine/input-handler.ts
+@@ -2949,9 +2949,14 @@ export class InputHandler {
+       // 이어지는 붙여넣기가 삭제 **전** 좌표(선택 끝)에 삽입된다(실측:
+       // "AAAABBBBCCCC" 에서 BBBB 선택+붙여넣기 → XYZ 가 끝에 붙는다).
+       // executeOperation('command') 의 moveTo·resetPreferredX 에 해당하는 최소 배선.
+-      const newPos = cmd.execute(this.wasm);
+-      this.cursor.moveTo(newPos);
+-      this.cursor.resetPreferredX();
++      try {
++        const newPos = cmd.execute(this.wasm);
++        this.cursor.moveTo(newPos);
++        this.cursor.resetPreferredX();
++      } finally {
++        // 외부 snapshot이 Undo를 소유한다. 기록하지 않는 삭제 명령의 조각/내부 snapshot은 반환한다.
++        cmd.discard(this.wasm);
++      }
+     } else {
+       this.executeOperation({ kind: 'command', command: cmd });
+     }
+diff --git a/rhwp-studio/tests/plaintext-paste-atomic-history.test.ts b/rhwp-studio/tests/plaintext-paste-atomic-history.test.ts
+index 4285bbf..74d23ad 100644
+--- a/rhwp-studio/tests/plaintext-paste-atomic-history.test.ts
++++ b/rhwp-studio/tests/plaintext-paste-atomic-history.test.ts
+@@ -11,6 +11,7 @@ test('실제 onPaste와 CommandHistory: 선택 치환과 여러 줄 붙여넣기
+     const {onPaste}=await vite.ssrLoadModule('/src/engine/input-handler-keyboard.ts');
+     const {SnapshotCommand}=await vite.ssrLoadModule('/src/engine/command.ts');
+     const {CommandHistory}=await vite.ssrLoadModule('/src/engine/history.ts');
++    const {InputHandler}=await vite.ssrLoadModule('/src/engine/input-handler.ts');
+     const fixture=(selected=true)=>{
+       let paragraphs=['원문 LEFT','원문 RIGHT'],position={sectionIndex:0,paragraphIndex:0,charOffset:0},selection=selected?{start:{...position},end:{sectionIndex:0,paragraphIndex:1,charOffset:8}}:null;
+       const snapshots=new Map(),history=new CommandHistory(),operations=[];let serial=0,inserts=0,throwAt=0;
+@@ -23,11 +24,13 @@ test('실제 onPaste와 CommandHistory: 선택 치환과 여러 줄 붙여넣기
+         splitParagraph(_s,p,at){const chars=Array.from(paragraphs[p]);paragraphs.splice(p,1,chars.slice(0,at).join(''),chars.slice(at).join(''));return JSON.stringify({ok:true,paraIdx:p+1});},
+         deleteText(_s,p,at,count){const chars=Array.from(paragraphs[p]);chars.splice(at,count);paragraphs[p]=chars.join('');},
+       };
+-      const cursor={getPosition:()=>({...position}),moveTo:p=>{position={...p};},resetPreferredX(){},getSelectionOrdered:()=>selection,blockSelectionPhase:()=>null,hasSelection:()=>selection!==null,isInPictureObjectSelection:()=>false,isInTableObjectSelection:()=>false,isInHeaderFooter:()=>false,isInCell:()=>false};
++      const cursor={getPosition:()=>({...position}),moveTo:p=>{position={...p};},resetPreferredX(){},getSelectionOrdered:()=>selection,getSelection:()=>selection?{anchor:{...selection.start},focus:{...selection.end}}:null,clearSelection(){selection=null;},selectRange(start,end){selection={start:{...start},end:{...end}};position={...end};return true;},blockSelectionPhase:()=>null,hasSelection:()=>selection!==null,isInPictureObjectSelection:()=>false,isInTableObjectSelection:()=>false,isInHeaderFooter:()=>false,isInCell:()=>false};
+       const host={active:true,cursor,wasm,
++        updateCaret(){},
+         deleteSelection(options){assert.equal(options.deferRecord,true);assert.ok(selection);const {start,end}=selection;const left=Array.from(paragraphs[start.paragraphIndex]).slice(0,start.charOffset).join(''),right=Array.from(paragraphs[end.paragraphIndex]).slice(end.charOffset).join('');paragraphs.splice(start.paragraphIndex,end.paragraphIndex-start.paragraphIndex+1,left+right);position={...start};selection=null;},
+         executeOperation(desc){operations.push(desc.kind);const before=cursor.getPosition();const command=desc.kind==='snapshot'?new SnapshotCommand(desc.operationType,before,before,desc.operation,desc.selectionBefore):desc.command;cursor.moveTo(history.execute(command,wasm));},
+       };
++      Object.setPrototypeOf(host,InputHandler.prototype);
+       return{host,wasm,history,operations,snapshots,get paragraphs(){return [...paragraphs];},setThrowAt:n=>{throwAt=n;},paste(text){let prevented=false;onPaste.call(host,{preventDefault(){prevented=true;},clipboardData:{getData:type=>type==='text/plain'?text:'',items:[]}});assert.equal(prevented,true);},close(){history.clear(wasm);assert.equal(snapshots.size,0);}};
+     };
+     await t.test('선택된 여러 문단 + Unicode/빈 줄은 한 번의 Undo/Redo로 왕복한다',()=>{
+diff --git a/rhwp-studio/tests/plaintext-paste-context.test.ts b/rhwp-studio/tests/plaintext-paste-context.test.ts
+new file mode 100644
+index 0000000..d73b509
+--- /dev/null
++++ b/rhwp-studio/tests/plaintext-paste-context.test.ts
+@@ -0,0 +1,165 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { dirname } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { createServer } from 'vite';
++
++const root = dirname(dirname(fileURLToPath(import.meta.url)));
++test('plain paste: real cursor/router preserve input context and release temporary commands', async t => {
++  const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } });
++  try {
++    const { onPaste } = await vite.ssrLoadModule('/src/engine/input-handler-keyboard.ts');
++    const { InputHandler } = await vite.ssrLoadModule('/src/engine/input-handler.ts');
++    const { CursorState } = await vite.ssrLoadModule('/src/engine/cursor.ts');
++    const { CommandHistory } = await vite.ssrLoadModule('/src/engine/history.ts');
++    const fixture = ({ cell = false, nested = false, field = false } = {}) => {
++      let paragraphs = ['abcdefghij', 'klmnopqrst'];
++      let fieldState = field ? { start: 0, end: 3, active: false } : null;
++      let serial = 0, inserts = 0, throwAt = 0, insertionError = new Error('second insertion failed');
++      let rollbackFails = false, saveFails = false;
++      const snapshots = new Map(), fragments = new Map();
++      const copy = () => structuredClone({ paragraphs, fieldState });
++      const restore = state => { ({ paragraphs, fieldState } = structuredClone(state)); };
++      const replace = (p, at, count, text) => {
++        if (++inserts === throwAt) throw insertionError;
++        const chars = Array.from(paragraphs[p]); chars.splice(at, count, ...Array.from(text)); paragraphs[p] = chars.join('');
++        if (fieldState && at <= fieldState.start && !fieldState.active) {
++          fieldState.start += Array.from(text).length - count;
++          fieldState.end += Array.from(text).length - count;
++        }
++      };
++      const split = (p, at) => { const chars = Array.from(paragraphs[p]); paragraphs.splice(p, 1, chars.slice(0, at).join(''), chars.slice(at).join('')); };
++      const remove = (p, at, endP, endAt) => {
++        paragraphs.splice(p, endP - p + 1, Array.from(paragraphs[p]).slice(0, at).join('') + Array.from(paragraphs[endP]).slice(endAt).join(''));
++      };
++      const effects = { documentPaginationPending: false, flowChanged: false };
++      const cellParagraph = json => JSON.parse(json).at(-1).cellParaIndex;
++      const wasm: any = {
++        hasInternalClipboard: () => false, getClipboardText: () => '', snapshotCapacity: () => 100,
++        getSectionCount: () => 1, getControls: () => [], getParagraphCount: () => paragraphs.length,
++        getParagraphLength: (_s, p) => Array.from(paragraphs[p]).length,
++        getTextRange: (_s, p, at, count) => Array.from(paragraphs[p]).slice(at, at + count).join(''),
++        getCursorRect: () => null, getCursorRectInCell: () => null, getCursorRectByPath: () => null,
++        getCellParagraphCount: () => paragraphs.length, getCellParagraphCountByPath: () => paragraphs.length,
++        getCellParagraphLength: (_s, _ppi, _ci, _cei, cpi) => Array.from(paragraphs[cpi]).length,
++        getCellParagraphLengthByPath: (_s, _ppi, json) => Array.from(paragraphs[cellParagraph(json)]).length,
++        getFieldInfoAt(pos) { return fieldState && pos.charOffset >= fieldState.start && pos.charOffset <= fieldState.end
++          ? { inField: true, fieldId: 1, fieldType: 'clickhere', startCharIdx: fieldState.start, endCharIdx: fieldState.end }
++          : { inField: false }; },
++        clearActiveField() { if (fieldState) fieldState.active = false; },
++        setActiveField() { if (fieldState) fieldState.active = true; return true; },
++        saveSnapshot() { if (saveFails) throw new Error('snapshot save failed'); const id = ++serial; snapshots.set(id, copy()); return id; },
++        restoreSnapshot(id) { if (rollbackFails) throw new Error('rollback failed'); assert.ok(snapshots.has(id)); restore(snapshots.get(id)); },
++        discardSnapshot(id) { snapshots.delete(id); },
++        captureDeleteRange() { const id = ++serial; fragments.set(id, copy()); return id; },
++        restoreDeleteFragment(id) { assert.ok(fragments.has(id)); restore(fragments.get(id)); fragments.delete(id); },
++        discardDeleteFragment(id) { fragments.delete(id); },
++        replaceBodyTextLocal(_s, p, at, count, text) { replace(p, at, count, text); return effects; },
++        splitParagraph(_s, p, at) { split(p, at); return JSON.stringify({ ok: true, paraIdx: p + 1 }); },
++        deleteRange(_s, p, at, endP, endAt) { remove(p, at, endP, endAt); },
++        deleteRangeInCellByPath(_s, _ppi, _path, p, at, endP, endAt) { remove(p, at, endP, endAt); },
++        insertTextInCellDeferredPagination(_s, _ppi, _ci, _cei, cpi, at, text) { replace(cpi, at, 0, text); return { paginationDeferred: false, cellFlowChanged: false }; },
++        insertTextInCellByPath(_s, _ppi, json, at, text) { replace(cellParagraph(json), at, 0, text); },
++        splitParagraphInCell(_s, _ppi, _ci, _cei, cpi, at) { split(cpi, at); },
++        splitParagraphInCellByPath(_s, _ppi, json, at) { split(cellParagraph(json), at); },
++      };
++      const cursor = new CursorState(wasm), history = new CommandHistory(), handler: any = Object.create(InputHandler.prototype);
++      const marker = { isVisible: false, hide() { this.isVisible = false; }, show() { this.isVisible = true; } };
++      Object.assign(handler, { active: true, editMode: 'edit', cursor, history, wasm, pendingCharShape: null, pendingCharShapeAnchor: null,
++        fieldStartExitKey: null, fieldEndExitKey: null, fieldMarker: marker, eventBus: { emit() {} }, viewportManager: { getZoom: () => 1 },
++        caretLayoutReveal: { requestFor() {} }, updateCaret() {}, prepareTextMutationBeforeCursor: () => false });
++      handler.refreshAfterOperation = () => { if (field) handler.updateFieldMarkers(); };
++      const pos = (p, at) => cell ? { sectionIndex: 0, paragraphIndex: p, charOffset: at, parentParaIndex: 0, controlIndex: 0, cellIndex: 0, cellParaIndex: p,
++        cellPath: nested ? [{ controlIndex: 0, cellIndex: 0, cellParaIndex: 0 }, { controlIndex: 1, cellIndex: 0, cellParaIndex: p }] : [{ controlIndex: 0, cellIndex: 0, cellParaIndex: p }] }
++        : { sectionIndex: 0, paragraphIndex: p, charOffset: at };
++      const select = (anchor, focus, phase = null) => {
++        if (!cell) assert.equal(cursor.selectRange(anchor, focus, phase), true);
++        else { cursor.clearSelection(); cursor.moveTo(anchor); cursor.setAnchor(); cursor.moveTo(focus); }
++      };
++      return { handler, cursor, history, wasm, snapshots, fragments, pos, select,
++        state: () => structuredClone({ position: cursor.getPosition(), selection: cursor.getSelection(), phase: cursor.blockSelectionPhase() }),
++        document: copy,
++        failInsert(number, error = insertionError) { throwAt = number; insertionError = error; },
++        failRollback() { rollbackFails = true; }, failSave() { saveFails = true; },
++        paste(text) { onPaste.call(handler, { preventDefault() {}, clipboardData: { getData: type => type === 'text/plain' ? text : '', items: [] } }); },
++        close() { history.clear(wasm); assert.equal(snapshots.size, 0, 'every owned snapshot returned'); assert.equal(fragments.size, 0, 'every temporary delete fragment returned'); },
++      };
++    };
++    for (const kind of ['forward', 'reverse-F3', 'collapsed', 'cell-reverse', 'nested-cell-reverse']) {
++      await t.test(`second insertion failure restores document and ${kind} cursor/selection`, () => {
++        const f = fixture({ cell: kind.includes('cell'), nested: kind.startsWith('nested') });
++        if (kind === 'collapsed') f.cursor.moveTo(f.pos(0, 1));
++        else if (kind === 'forward') f.select(f.pos(0, 1), f.pos(1, 7));
++        else f.select(f.pos(1, 7), f.pos(0, 1), kind === 'reverse-F3' ? 3 : null);
++        const before = f.state(), document = f.document();
++        f.failInsert(2);
++        assert.throws(() => f.paste('one\ntwo'), /second insertion failed/);
++        assert.deepEqual(f.document(), document);
++        assert.deepEqual(f.state(), before);
++        assert.equal(f.history.canUndo(), false); assert.equal(f.history.canRedo(), false);
++        f.close();
++      });
++    }
++    await t.test('an original AggregateError is still restored after successful native rollback', () => {
++      const f = fixture(); f.select(f.pos(1, 7), f.pos(0, 1), 3);
++      const before = f.state(), original = new AggregateError([new Error('original')], 'original aggregate');
++      f.failInsert(2, original);
++      assert.throws(() => f.paste('one\ntwo'), error => error === original);
++      assert.deepEqual(f.state(), before); f.close();
++    });
++    await t.test('failed native rollback never recreates an old selection in the uncertain document', () => {
++      const f = fixture(); f.select(f.pos(1, 7), f.pos(0, 1), 3);
++      const before = f.state(); f.failInsert(2); f.failRollback();
++      assert.throws(() => f.paste('one\ntwo'), error => error instanceof AggregateError && error.errors.some(e => e.message === 'rollback failed'));
++      assert.equal(f.cursor.getSelection(), null);
++      assert.notDeepEqual(f.state().position, before.position);
++      assert.equal(f.history.canUndo(), false); f.close();
++    });
++    await t.test('failure to create the initial snapshot leaves the original selection intact', () => {
++      const f = fixture(); f.select(f.pos(1, 7), f.pos(0, 1), 3);
++      const before = f.state(), document = f.document(); f.failSave();
++      assert.throws(() => f.paste('one\ntwo'), /snapshot save failed/);
++      assert.deepEqual(f.state(), before); assert.deepEqual(f.document(), document); f.close();
++    });
++    await t.test('a refresh error after commit keeps the committed document and its Undo', () => {
++      const f = fixture(); f.cursor.moveTo(f.pos(0, 1)); const before = f.state(), document = f.document();
++      f.handler.refreshAfterOperation = () => { throw new Error('refresh failed after commit'); };
++      assert.throws(() => f.paste('one\ntwo'), /refresh failed after commit/);
++      assert.notDeepEqual(f.document(), document); assert.notDeepEqual(f.state().position, before.position);
++      assert.equal(f.history.canUndo(), true); f.close();
++    });
++    await t.test('equal-length selection paste cannot revive a pending format from the old selection end', () => {
++      const f = fixture(); f.cursor.moveTo(f.pos(0, 6)); f.handler.stagePendingCharShape({ bold: true });
++      f.select(f.pos(0, 6), f.pos(0, 4)); f.paste('XY');
++      assert.deepEqual(f.cursor.getPosition(), f.pos(0, 6)); assert.equal(f.handler.getPendingCharShape(), undefined); f.close();
++    });
++    await t.test('the outside click-here start survives an empty-anchor plain paste', () => {
++      const f = fixture({ field: true }); f.cursor.moveTo(f.pos(0, 0));
++      // Public boundary method reaches requestAnimationFrame only after publishing the outside key.
++      const originalRaf = globalThis.requestAnimationFrame; globalThis.requestAnimationFrame = () => 0;
++      try {
++        assert.equal(f.handler.markCurrentFieldStartOutside(), true); f.cursor.setAnchor(); f.handler.updateFieldMarkers();
++        f.paste('XY'); const pos = f.cursor.getPosition();
++        assert.equal(f.handler.isAtExitedFieldStart(pos, f.wasm.getFieldInfoAt(pos)), true);
++      } finally { globalThis.requestAnimationFrame = originalRaf; f.close(); }
++    });
++    await t.test('rollback restores a valid pending format anchor advanced by the first insertion', () => {
++      const f = fixture(); f.cursor.moveTo(f.pos(0, 1)); f.handler.stagePendingCharShape({ bold: true });
++      const anchor = structuredClone(f.handler.pendingCharShapeAnchor); f.failInsert(2);
++      assert.throws(() => f.paste('one\ntwo'), /second insertion failed/);
++      assert.deepEqual(f.handler.pendingCharShapeAnchor, anchor); assert.deepEqual(f.handler.getPendingCharShape(), { bold: true }); f.close();
++    });
++    for (const cell of [false, true]) {
++      await t.test(`100 ${cell ? 'cell' : 'body'} selection paste/Undo/Redo cycles return every temporary resource`, () => {
++        const f = fixture({ cell });
++        for (let cycle = 0; cycle < 100; cycle++) {
++          f.select(f.pos(0, 1), f.pos(0, 3)); const before = f.document(); f.paste('XY'); const after = f.document();
++          assert.notDeepEqual(after, before); assert.ok(f.history.undo(f.wasm)); assert.deepEqual(f.document(), before);
++          assert.ok(f.history.redo(f.wasm)); assert.deepEqual(f.document(), after); assert.ok(f.history.undo(f.wasm));
++          f.history.clear(f.wasm); assert.equal(f.snapshots.size, 0); assert.equal(f.fragments.size, 0);
++        }
++        f.close();
++      });
++    }
++  } finally { await vite.close(); }
++});

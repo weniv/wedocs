@@ -1,0 +1,48 @@
+diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
+index 8b490f6b..676aff8d 100644
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -1006,6 +1006,9 @@ fn parse_paragraph_body(
+             // 텍스트에는 들어가지 않는다. fieldRange는 visual_text 좌표를 쓰므로 여기서
+             // 센티널 길이를 더하면 그 뒤 fieldBegin/fieldEnd가 두 글자 밀린다.
+             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => {}
++            // 형광펜 역시 본문 글자가 아닌 위치 표식이다. 색상 문자열을 포함한
++            // 센티널 길이를 필드 범위에 더하면 메모·누름틀이 뒤 글까지 삼킨다.
++            p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => {}
+             _ => {
+                 visible_char_idx += part.chars().count();
+             }
+diff --git a/tests/cases/wenote_markpen_field_ranges.rs b/tests/cases/wenote_markpen_field_ranges.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/cases/wenote_markpen_field_ranges.rs
+@@ -0,0 +1,29 @@
++//! 형광펜 제어는 본문 길이가 0이다. 겹치는 필드의 시작·끝을 밀어서는 안 된다.
++use rhwp::parser::hwpx::section::parse_hwpx_section;
++
++#[test]
++fn markpen_markers_do_not_shift_field_ranges() {
++    for field_type in ["MEMO", "CLICK_HERE"] {
++        for prefix in ["", "앞", "😀"] {
++            let xml = format!(
++                r##"<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section">
++<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">
++<hp:t><hp:markpenBegin color="#FFFF00"/>{prefix}</hp:t>
++<hp:ctrl><hp:fieldBegin id="777" type="{field_type}" name="" fieldid="555"/></hp:ctrl>
++<hp:t>범위안쪽 </hp:t><hp:ctrl><hp:fieldEnd beginIDRef="777" fieldid="555"/></hp:ctrl>
++<hp:t>밖글<hp:markpenEnd/></hp:t></hp:run></hp:p></hs:sec>"##
++            );
++            let para = &parse_hwpx_section(&xml).unwrap().paragraphs[0];
++            assert_eq!(para.text, format!("{prefix}범위안쪽 밖글"));
++            assert_eq!(para.field_ranges.len(), 1);
++            assert_eq!(para.field_ranges[0].start_char_idx, prefix.chars().count());
++            assert_eq!(
++                para.field_ranges[0].end_char_idx,
++                prefix.chars().count() + 5
++            );
++            assert_eq!(para.markpen_marks.len(), 2);
++            assert_eq!(para.markpen_marks[0].char_idx, 0);
++            assert_eq!(para.markpen_marks[1].char_idx, prefix.chars().count() + 7);
++        }
++    }
++}

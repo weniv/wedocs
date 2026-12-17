@@ -1,0 +1,416 @@
+diff --git a/rhwp-studio/src/view/canvaskit-renderer.ts b/rhwp-studio/src/view/canvaskit-renderer.ts
+index 5296f05..c16b279 100644
+--- a/rhwp-studio/src/view/canvaskit-renderer.ts
++++ b/rhwp-studio/src/view/canvaskit-renderer.ts
+@@ -10,7 +10,6 @@ import type {
+   Path,
+   PathBuilder,
+   Rect,
+-  Surface,
+   Typeface,
+ } from 'canvaskit-wasm';
+ import canvaskitWasmUrl from '@/view/canvaskit-wasm-url';
+@@ -108,11 +107,17 @@ import { projectedSubstituteTargets } from '@/core/font-rule-runtime';
+ import type { CanvasKitBundledFontSource } from '@/core/font-loader';
+ import type { FontDecisionTraceRecordV1 } from '@/core/font-decision-trace';
+ import { readBoundedResponseArrayBuffer } from './canvaskit/bounded-response';
++import {
++  makeOwnedCanvasKitWebGlSurface,
++  isCanvasKitWebGlCanvasLost,
++  ownCanvasKitSoftwareSurface,
++  releaseCanvasKitWebGlCanvas,
++  type CanvasKitSurfaceLease,
++} from './canvaskit/surface-lifetime';
+ 
+ type CanvasKitApi = CanvasKit;
+ type SkCanvas = Canvas;
+ type SkPaint = Paint;
+-type SkSurface = Surface;
+ 
+ export interface CanvasKitLayerRendererOptions {
+   defaultFontUrl?: string;
+@@ -148,8 +153,7 @@ const VERTICAL_PRESENTATION_BASE_TEXT = new Map<string, string>([
+ const COMPLEX_SHAPING_UNICODE_CATEGORY = /[\p{M}\p{Cf}]/u;
+ type LayerColorGraph = NonNullable<NonNullable<LayerGlyphOutlineOp['colorLayers']>['paintGraph']>;
+ type LayerColorGraphNode = NonNullable<LayerColorGraph['nodes']>[number];
+-interface CanvasKitSurfaceTarget {
+-  surface: SkSurface;
++interface CanvasKitSurfaceTarget extends CanvasKitSurfaceLease {
+   canvas: HTMLCanvasElement;
+ }
+ 
+@@ -683,12 +687,12 @@ export class CanvasKitLayerRenderer {
+     this.resetReplayFeatureCounts();
+     this.lastRenderError = null;
+     this.lastRenderCompleted = false;
+-    let surface: SkSurface | null = null;
++    let surfaceTarget: CanvasKitSurfaceTarget | null = null;
+     let renderedCanvas = targetCanvas;
+     const renderStartedAt = performance.now();
+     try {
+-      const surfaceTarget = this.makeSurface(targetCanvas);
+-      surface = surfaceTarget.surface;
++      surfaceTarget = this.makeSurface(targetCanvas);
++      const surface = surfaceTarget.surface;
+       renderedCanvas = surfaceTarget.canvas;
+       const canvas = surface.getCanvas();
+       this.currentResources = tree.resources;
+@@ -749,7 +753,7 @@ export class CanvasKitLayerRenderer {
+       this.recordRenderFailure(error);
+       throw error;
+     } finally {
+-      surface?.delete();
++      surfaceTarget?.dispose();
+       this.currentResources = undefined;
+       this.currentFontResources = undefined;
+       this.currentShowParagraphMarks = false;
+@@ -1016,6 +1020,12 @@ export class CanvasKitLayerRenderer {
+   private makeSurface(
+     targetCanvas: HTMLCanvasElement,
+   ): CanvasKitSurfaceTarget {
++    if (isCanvasKitWebGlCanvasLost(targetCanvas)) {
++      releaseCanvasKitWebGlCanvas(targetCanvas);
++      const replacement = targetCanvas.cloneNode(true) as HTMLCanvasElement;
++      targetCanvas.parentElement?.replaceChild(replacement, targetCanvas);
++      return this.makeSurface(replacement);
++    }
+     this.surfaceBackend = null;
+     this.surfaceFallbackReason = this.surfaceRequest.unsupportedReason ?? null;
+     if (this.surfaceRequest.preference === 'webgpu' && this.surfaceFallbackReason === null) {
+@@ -1029,56 +1039,34 @@ export class CanvasKitLayerRenderer {
+         if (reuseSoftwareFallbackCanvas && this.surfaceFallbackReason === null) {
+           this.surfaceFallbackReason = 'defaultSurfaceUnavailableUsingSoftware';
+         }
+-        return { surface: swSurface, canvas: targetCanvas };
++        return { ...ownCanvasKitSoftwareSurface(swSurface), canvas: targetCanvas };
+       }
+       this.surfaceFallbackReason = 'softwareSurfaceUnavailable';
+     }
+-    const originalParent = targetCanvas.parentElement;
+-    const originalChildIndex = originalParent
+-      ? Array.prototype.indexOf.call(originalParent.children, targetCanvas)
+-      : -1;
+     try {
+-      const surface = this.canvasKit.MakeCanvasSurface(targetCanvas);
+-      if (surface) {
+-        const replacement = originalParent && originalChildIndex >= 0
+-          ? originalParent.children.item(originalChildIndex)
+-          : null;
+-        if (targetCanvas.parentElement !== originalParent && replacement instanceof HTMLCanvasElement) {
+-          this.surfaceBackend = 'software';
+-          if (this.surfaceFallbackReason === null) {
+-            this.surfaceFallbackReason = 'defaultSurfaceUnavailableUsingSoftware';
+-          }
+-          return { surface, canvas: replacement };
+-        }
++      const lease = makeOwnedCanvasKitWebGlSurface(this.canvasKit, targetCanvas);
++      if (lease) {
+         this.surfaceBackend = 'default';
+-        return { surface, canvas: targetCanvas };
++        return { ...lease, canvas: targetCanvas };
+       }
+     } catch {
+       if (this.surfaceFallbackReason === null) {
+         this.surfaceFallbackReason = 'defaultSurfaceCreationFailed';
+       }
+     }
+-    const internalReplacement = originalParent && originalChildIndex >= 0
+-      ? originalParent.children.item(originalChildIndex)
+-      : null;
+-    let softwareCanvas = targetCanvas.parentElement !== originalParent
+-      && internalReplacement instanceof HTMLCanvasElement
+-      ? internalReplacement
+-      : targetCanvas;
+-    if (softwareCanvas === targetCanvas && targetCanvas.parentElement) {
+-      const parent = targetCanvas.parentElement;
+-      const replacement = targetCanvas.cloneNode(true) as HTMLCanvasElement;
+-      replacement.classList.add('ck-replaced');
+-      parent.replaceChild(replacement, targetCanvas);
+-      softwareCanvas = replacement;
+-    }
++    let softwareCanvas = targetCanvas;
++    releaseCanvasKitWebGlCanvas(targetCanvas);
++    const replacement = targetCanvas.cloneNode(true) as HTMLCanvasElement;
++    replacement.classList.add('ck-replaced');
++    targetCanvas.parentElement?.replaceChild(replacement, targetCanvas);
++    softwareCanvas = replacement;
+     const softwareSurface = this.canvasKit.MakeSWCanvasSurface(softwareCanvas);
+     if (softwareSurface) {
+       this.surfaceBackend = 'software';
+       if (this.surfaceFallbackReason === null) {
+         this.surfaceFallbackReason = 'defaultSurfaceUnavailableUsingSoftware';
+       }
+-      return { surface: softwareSurface, canvas: softwareCanvas };
++      return { ...ownCanvasKitSoftwareSurface(softwareSurface), canvas: softwareCanvas };
+     }
+     throw new Error('CanvasKit surface를 만들 수 없습니다');
+   }
+diff --git a/rhwp-studio/src/view/canvaskit/surface-lifetime.ts b/rhwp-studio/src/view/canvaskit/surface-lifetime.ts
+new file mode 100644
+index 0000000..c0daba5
+--- /dev/null
++++ b/rhwp-studio/src/view/canvaskit/surface-lifetime.ts
+@@ -0,0 +1,88 @@
++import type { CanvasKit, ColorSpace, GrDirectContext, Surface, WebGLContextHandle } from 'canvaskit-wasm';
++
++export interface CanvasKitSurfaceLease {
++  surface: Surface;
++  dispose(): void;
++}
++
++const webGlCanvases = new WeakSet<HTMLCanvasElement>();
++
++export function isCanvasKitWebGlCanvasLost(canvas: HTMLCanvasElement): boolean {
++  if (!webGlCanvases.has(canvas)) return false;
++  try {
++    const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
++    return gl?.isContextLost() ?? true;
++  } catch {
++    return true;
++  }
++}
++
++/** Release the browser context only when the page canvas itself is discarded. */
++export function releaseCanvasKitWebGlCanvas(canvas: HTMLCanvasElement): boolean {
++  if (!webGlCanvases.delete(canvas)) return false;
++  try {
++    const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
++    gl?.getExtension('WEBGL_lose_context')?.loseContext();
++  } catch {
++    // A lost/detached browser context may already be unavailable for cleanup.
++  }
++  return true;
++}
++
++/** A raster surface also owns an explicit WASM pixel allocation. */
++export function ownCanvasKitSoftwareSurface(surface: Surface): CanvasKitSurfaceLease {
++  let disposed = false;
++  return {
++    surface,
++    dispose() {
++      if (disposed) return;
++      disposed = true;
++      surface.dispose();
++    },
++  };
++}
++
++/**
++ * MakeCanvasSurface hides a newly allocated GrDirectContext on every call.
++ * Deleting its Surface does not delete that context or its Emscripten handle.
++ * Own all three for this replay and release them in reverse allocation order.
++ * The browser's canvas/WebGL context stays available for the next replay.
++ */
++export function makeOwnedCanvasKitWebGlSurface(
++  canvasKit: CanvasKit,
++  canvas: HTMLCanvasElement,
++): CanvasKitSurfaceLease | null {
++  // Pages are repainted on edits/zoom, rather than continuously on animation
++  // frames. Keep their pixels after composition until the next page replay.
++  const handle: WebGLContextHandle = canvasKit.GetWebGLContext(canvas, { preserveDrawingBuffer: 1 });
++  if (!handle || handle < 0) return null;
++  webGlCanvases.add(canvas);
++  let context: GrDirectContext | null = null;
++  let surface: Surface | null = null;
++  let disposed = false;
++  const dispose = () => {
++    if (disposed) return;
++    disposed = true;
++    try {
++      surface?.dispose();
++    } finally {
++      try {
++        context?.delete();
++      } finally {
++        canvasKit.deleteContext(handle);
++      }
++    }
++  };
++  try {
++    context = canvasKit.MakeWebGLContext(handle);
++    if (!context) { dispose(); return null; }
++    // Match MakeCanvasSurface's null color-space default. The runtime accepts
++    // null although its declaration requires ColorSpace; do not add conversion.
++    surface = canvasKit.MakeOnScreenGLSurface(context, canvas.width, canvas.height, null as unknown as ColorSpace);
++    if (!surface) { dispose(); return null; }
++    return { surface, dispose };
++  } catch (error) {
++    dispose();
++    throw error;
++  }
++}
+diff --git a/rhwp-studio/tests/canvaskit-surface-lifetime.test.ts b/rhwp-studio/tests/canvaskit-surface-lifetime.test.ts
+new file mode 100644
+index 0000000..aaac165
+--- /dev/null
++++ b/rhwp-studio/tests/canvaskit-surface-lifetime.test.ts
+@@ -0,0 +1,83 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { makeOwnedCanvasKitWebGlSurface, ownCanvasKitSoftwareSurface, releaseCanvasKitWebGlCanvas, isCanvasKitWebGlCanvasLost } from '../src/view/canvaskit/surface-lifetime.ts';
++import { CanvasPool } from '../src/view/canvas-pool.ts';
++
++function allocation(failure?: string) {
++  const events: string[] = [];
++  const fail = (name: string) => { if (failure === name) throw new Error(name); };
++  const surface = { dispose() { events.push('surface'); fail('dispose'); } };
++  const context = { delete() { events.push('context'); fail('delete'); } };
++  const kit = {
++    GetWebGLContext(_canvas: HTMLCanvasElement, options: { preserveDrawingBuffer: number }) {
++      assert.equal(options.preserveDrawingBuffer, 1, 'static pages keep their last composed pixels');
++      return failure === 'handle' ? 0 : 1;
++    },
++    MakeWebGLContext() { fail('context'); return failure === 'null-context' ? null : context; },
++    MakeOnScreenGLSurface(_context: unknown, _width: number, _height: number, colorSpace: unknown) {
++      assert.equal(colorSpace, null, 'retain the convenience surface color-space contract');
++      fail('surface'); return failure === 'null-surface' ? null : surface;
++    },
++    deleteContext() { events.push('handle'); },
++    ColorSpace: { SRGB: {} },
++  };
++  return { events, surface, kit: kit as unknown as Parameters<typeof makeOwnedCanvasKitWebGlSurface>[0], canvas: { width: 10, height: 20 } as HTMLCanvasElement };
++}
++
++test('GPU replay releases surface, native context and registered handle exactly once', () => {
++  const { kit, canvas, events } = allocation();
++  const lease = makeOwnedCanvasKitWebGlSurface(kit, canvas)!;
++  assert.deepEqual(events, []);
++  lease.dispose(); lease.dispose();
++  assert.deepEqual(events, ['surface', 'context', 'handle']);
++});
++
++for (const [failure, expected] of [['handle', []], ['null-context', ['handle']], ['null-surface', ['context', 'handle']]] as const) {
++  test(`allocation failure ${failure} releases only objects actually owned`, () => {
++    const { kit, canvas, events } = allocation(failure);
++    assert.equal(makeOwnedCanvasKitWebGlSurface(kit, canvas), null);
++    assert.deepEqual(events, expected);
++  });
++}
++
++for (const [failure, expected] of [['context', ['handle']], ['surface', ['context', 'handle']], ['dispose', ['surface', 'context', 'handle']], ['delete', ['surface', 'context', 'handle']]] as const) {
++  test(`throwing ${failure} still releases remaining native ownership`, () => {
++    const { kit, canvas, events } = allocation(failure);
++    assert.throws(() => { const lease = makeOwnedCanvasKitWebGlSurface(kit, canvas); lease?.dispose(); }, new RegExp(failure));
++    assert.deepEqual(events, expected);
++  });
++}
++
++test('software surfaces dispose their raster pixel allocation exactly once', () => {
++  const { surface, events } = allocation();
++  const lease = ownCanvasKitSoftwareSurface(surface as unknown as Parameters<typeof ownCanvasKitSoftwareSurface>[0]);
++  lease.dispose(); lease.dispose();
++  assert.deepEqual(events, ['surface']);
++});
++
++test('discarded GPU pages release the browser context and do not enter the reusable 2D pool', () => {
++  const { kit, canvas, events } = allocation(); let lost = 0;
++  Object.assign(canvas, { dataset: {}, removeAttribute() {}, getContext() { return { getExtension(name: string) { assert.equal(name, 'WEBGL_lose_context'); return { loseContext() { lost += 1; } }; } }; } });
++  makeOwnedCanvasKitWebGlSurface(kit, canvas)!.dispose();
++  assert.equal(lost, 0, 'a completed replay keeps the browser canvas alive');
++  const pool = new CanvasPool(4); pool.releaseDetached(canvas);
++  assert.equal(lost, 1); assert.equal(pool.totalCount, 0);
++  assert.equal(releaseCanvasKitWebGlCanvas(canvas), false);
++  assert.deepEqual(events, ['surface', 'context', 'handle']);
++});
++
++test('ordinary 2D canvases retain the bounded anonymous pool without creating WebGL contexts', () => {
++  const pool = new CanvasPool(2);
++  for (let i = 0; i < 4; i++) pool.releaseDetached({ dataset: {}, width: 1, height: 1, removeAttribute() {}, getContext() { throw new Error('2D pool must not request WebGL'); } } as unknown as HTMLCanvasElement);
++  assert.equal(pool.totalCount, 2);
++});
++
++test('a lost GPU page is distinguishable without probing ordinary 2D canvases', () => {
++  const { kit, canvas } = allocation(); let lost = false;
++  Object.assign(canvas, { getContext() { return { isContextLost() { return lost; }, getExtension() { return null; } }; } });
++  assert.equal(isCanvasKitWebGlCanvasLost(canvas), false);
++  makeOwnedCanvasKitWebGlSurface(kit, canvas)!.dispose();
++  assert.equal(isCanvasKitWebGlCanvasLost(canvas), false);
++  lost = true; assert.equal(isCanvasKitWebGlCanvasLost(canvas), true);
++  releaseCanvasKitWebGlCanvas(canvas); assert.equal(isCanvasKitWebGlCanvasLost(canvas), false);
++});
+diff --git a/rhwp-studio/src/view/canvas-pool.ts b/rhwp-studio/src/view/canvas-pool.ts
+index be8466b..5547bee 100644
+--- a/rhwp-studio/src/view/canvas-pool.ts
++++ b/rhwp-studio/src/view/canvas-pool.ts
+@@ -1,3 +1,5 @@
++import { releaseCanvasKitWebGlCanvas } from './canvaskit/surface-lifetime.ts';
++
+ export class CanvasPool {
+   private available: HTMLCanvasElement[] = [];
+   private inUse = new Map<number, HTMLCanvasElement>();
+@@ -60,11 +62,15 @@ export class CanvasPool {
+   /** LRU 퇴거 Canvas의 backing store를 비운 뒤 제한된 익명 pool로 돌린다. */
+   releaseDetached(canvas: HTMLCanvasElement): void {
+     canvas.parentElement?.removeChild(canvas);
++    // A disposed WebGL backing store cannot safely become an anonymous page
++    // surface again (WebKit may keep displaying its cleared compositing layer).
++    // Active/detached LRU pages keep their canvas until this actual discard.
++    const hadWebGlContext = releaseCanvasKitWebGlCanvas(canvas);
+     canvas.width = 0;
+     canvas.height = 0;
+     canvas.removeAttribute?.('style');
+     for (const key of Object.keys(canvas.dataset)) delete canvas.dataset[key];
+-    if (this.available.length < Math.max(0, this.maxAvailable)) this.available.push(canvas);
++    if (!hadWebGlContext && this.available.length < Math.max(0, this.maxAvailable)) this.available.push(canvas);
+   }
+ 
+   /** 특정 페이지에 할당된 Canvas를 조회한다 */
+diff --git a/rhwp-studio/src/view/canvas-view.ts b/rhwp-studio/src/view/canvas-view.ts
+index cca7766..dd1f1b9 100644
+--- a/rhwp-studio/src/view/canvas-view.ts
++++ b/rhwp-studio/src/view/canvas-view.ts
+@@ -9,6 +9,7 @@ import { ViewportManager } from './viewport-manager';
+ import { CoordinateSystem } from './coordinate-system';
+ import { scrollByPageStep, type PageScrollDirection } from './page-scroll';
+ import type { CanvasKitRenderDiagnostics } from './canvaskit-renderer';
++import { isCanvasKitWebGlCanvasLost } from './canvaskit/surface-lifetime.ts';
+ import type { FontDecisionTraceRecordV1 } from '@/core/font-decision-trace';
+ import { clampRenderScale, type RenderBackend } from './render-backend';
+ import {
+@@ -196,6 +197,9 @@ export class CanvasView {
+ 
+     this.scrollContent = container.querySelector('#scroll-content')!;
+     this.viewportManager.attachTo(container);
++    const onContextLost = (event: Event) => this.onWebGlContextLost(event);
++    this.scrollContent.addEventListener('webglcontextlost', onContextLost, true);
++    this.unsubscribers.push(() => this.scrollContent.removeEventListener('webglcontextlost', onContextLost, true));
+ 
+     this.unsubscribers.push(
+       eventBus.on('viewport-scroll', () => {
+@@ -248,6 +252,19 @@ export class CanvasView {
+     );
+   }
+ 
++  private onWebGlContextLost(event: Event): void {
++    const canvas = event.target;
++    if (!(canvas instanceof HTMLCanvasElement) || !isCanvasKitWebGlCanvasLost(canvas)) return;
++    const pageIndex = this.canvasPool.activePages.find(index => this.canvasPool.getCanvas(index) === canvas);
++    if (pageIndex === undefined) return;
++    const epoch = this.rendererSelectionEpoch;
++    window.requestAnimationFrame(() => {
++      if (this.disposed || this.rendererSelectionEpoch !== epoch
++        || this.canvasPool.getCanvas(pageIndex) !== canvas || !isCanvasKitWebGlCanvasLost(canvas)) return;
++      this.refreshInvalidatedPageNow(pageIndex, { reason: 'unknown' });
++    });
++  }
++
+   /** 문서 로드 후 호출 — 페이지 정보 수집 및 가상 스크롤 초기화 */
+   async loadDocument(): Promise<void> {
+     if (this.disposed) return;
+@@ -1568,9 +1585,13 @@ export class CanvasView {
+     if (descriptor) {
+       const cached = this.pageSurfaceLru.takeLookup(descriptor.lookupKey);
+       if (cached) {
+-        this.restoreCachedPageSurface(cached);
+-        this.reconcilePageSurfaceBudget();
+-        return;
++        if (isCanvasKitWebGlCanvasLost(cached.mainCanvas)) {
++          this.disposeCachedPageSurface(cached);
++        } else {
++          this.restoreCachedPageSurface(cached);
++          this.reconcilePageSurfaceBudget();
++          return;
++        }
+       }
+       // 같은 page의 다른 DPR/backend/revision surface는 정확한 hit가 아니며 headroom을 점유하지 않는다.
+       this.pageSurfaceLru.deletePage(pageIdx);

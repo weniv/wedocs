@@ -1,0 +1,16 @@
+diff --git a/rhwp-studio/src/styles/kodocs-shell.css b/rhwp-studio/src/styles/kodocs-shell.css
+index 52f0bfc..6119a9f 100644
+--- a/rhwp-studio/src/styles/kodocs-shell.css
++++ b/rhwp-studio/src/styles/kodocs-shell.css
+@@ -83,7 +83,10 @@
+ /* 캐럿은 한컴 한글·Word처럼 검정 (rhwp 기본값). 조합 중인 글자는 한글처럼 반전 상자:
+    흰 상자를 difference로 겹쳐 Canvas에 그려진 글자 그대로 흰 글자·검은 바탕이 된다 (깜박이지 않음) */
+ .kodocs-shell .caret-composition { background: #fff !important; mix-blend-mode: difference; }
+-.kodocs-shell .selection-highlight { background: #2e6ff229 !important; }
++/* [wedocs] 글자 블록은 한컴 한글처럼 반전(검은 바탕·흰 글자)으로 보인다. 흰 상자들을 한 층에 모아
++   층 전체를 difference로 겹치므로, 줄끼리 겹친 자리도 두 번 뒤집히지 않는다. */
++.kodocs-shell .selection-layer { mix-blend-mode: difference; }
++.kodocs-shell .selection-highlight { background: #fff !important; }
+ .kodocs-shell #scroll-container { background: var(--desk); }
+ .kodocs-shell #scroll-content :is(canvas.document-page-canvas, .page-placeholder) { box-shadow: none; outline: 1px solid var(--grayLv2); }
+ .kodocs-shell .context-menu {

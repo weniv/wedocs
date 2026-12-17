@@ -1,0 +1,178 @@
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index 5360444..05a6299 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -19737,6 +19737,10 @@ impl LayoutEngine {
+             return None;
+         };
+         let mut physical = 0.0;
++        // This call borrows one child and one immutable layout/style context.
++        // Complete rows need the same full child frame; compute it lazily once,
++        // while each row's cut, content, padding and spacing stay row-local.
++        let mut resolved_child_rows = None;
+         for row in cut.start_row..cut.end_row {
+             let start_cut = if row == cut.start_row {
+                 cut.start_cut.as_slice()
+@@ -19755,14 +19759,16 @@ impl LayoutEngine {
+             {
+                 // A complete child row paints the same resolved frame as an
+                 // ordinary table. Its source units alone omit physical space.
+-                let rows = self.resolve_row_heights(
+-                    child,
+-                    usize::from(child.col_count),
+-                    usize::from(child.row_count),
+-                    None,
+-                    styles,
+-                    true,
+-                );
++                let rows = resolved_child_rows.get_or_insert_with(|| {
++                    self.resolve_row_heights(
++                        child,
++                        usize::from(child.col_count),
++                        usize::from(child.row_count),
++                        None,
++                        styles,
++                        true,
++                    )
++                });
+                 content.max(rows[row])
+             } else {
+                 content
+diff --git a/tests/cases/nested_row_height_reuse.rs b/tests/cases/nested_row_height_reuse.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/cases/nested_row_height_reuse.rs
+@@ -0,0 +1,133 @@
++//! Read-only public-API preservation around nested child row-frame reuse.
++//! These existing public inputs have independent Hancom PDFs and source-unit
++//! ownership contracts in issue_7518_reflow_row_physical_frame. No new position
++//! golden or environment-dependent timing threshold is introduced here.
++#![cfg(not(target_arch = "wasm32"))]
++
++use rhwp::paint::RenderProfile;
++use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
++use rhwp::DocumentCore;
++use serde_json::json;
++use sha2::{Digest, Sha256};
++use std::collections::BTreeMap;
++use std::io::{Cursor, Read};
++use std::path::Path;
++
++fn digest(bytes: impl AsRef<[u8]>) -> String {
++    Sha256::digest(bytes.as_ref())
++        .iter()
++        .map(|byte| format!("{byte:02x}"))
++        .collect()
++}
++
++fn entries(bytes: Vec<u8>) -> BTreeMap<String, String> {
++    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("native HWPX archive");
++    let mut hashes = BTreeMap::new();
++    for index in 0..archive.len() {
++        let mut entry = archive.by_index(index).expect("native ZIP entry");
++        let mut data = Vec::new();
++        entry.read_to_end(&mut data).expect("native ZIP content");
++        hashes.insert(entry.name().to_owned(), digest(&data));
++    }
++    hashes
++}
++
++fn visit(node: &RenderNode, source_units: &mut Vec<String>, tables: &mut usize) {
++    assert!(node.bbox.x.is_finite() && node.bbox.y.is_finite());
++    assert!(node.bbox.width.is_finite() && node.bbox.height.is_finite());
++    if matches!(node.node_type, RenderNodeType::Table { .. }) {
++        *tables += 1;
++    }
++    if let RenderNodeType::TextRun(run) = &node.node_type {
++        if run.text.starts_with("UNIT ") {
++            source_units.push(run.text.clone());
++        }
++    }
++    for child in &node.children {
++        visit(child, source_units, tables);
++    }
++}
++
++fn verify(name: &str) {
++    let relative = format!("tests/fixtures/pr7518_review_page_budget/valid_orientation/{name}.hwp");
++    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(&relative);
++    let bytes = std::fs::read(&file).expect("existing public nested-row input");
++    let original_sha = digest(&bytes);
++    let core = DocumentCore::from_bytes(&bytes).expect("public document constructor");
++    let saved_before = entries(core.export_hwpx_native().expect("read-only export before"));
++    let mut source_units = Vec::new();
++    let mut tables = 0;
++    let mut pages = Vec::new();
++    for page in 0..core.page_count() {
++        let tree = core
++            .build_page_render_tree(page)
++            .expect("whole native tree");
++        visit(&tree.root, &mut source_units, &mut tables);
++        let tree_json = tree.root.to_json();
++        assert_eq!(
++            tree_json,
++            core.build_page_render_tree(page).unwrap().root.to_json(),
++            "cold/warm native tree must keep the same child ownership"
++        );
++        let mut profiles = Vec::new();
++        for profile in [RenderProfile::Screen, RenderProfile::Print] {
++            let layer = core
++                .get_page_layer_tree_with_profile_native(page, profile)
++                .expect("whole layer tree");
++            let svg = core
++                .render_page_svg_layer_with_profile_native(page, profile)
++                .expect("whole SVG");
++            assert_eq!(
++                layer,
++                core.get_page_layer_tree_with_profile_native(page, profile)
++                    .unwrap()
++            );
++            assert_eq!(
++                svg,
++                core.render_page_svg_layer_with_profile_native(page, profile)
++                    .unwrap()
++            );
++            profiles
++                .push(json!({ "layer": digest(layer.as_bytes()), "svg": digest(svg.as_bytes()) }));
++        }
++        let legacy = core
++            .render_page_svg_legacy_native(page)
++            .expect("legacy SVG control");
++        pages.push(json!({ "page": page, "tree": digest(tree_json.as_bytes()), "profiles": profiles, "legacySvg": digest(legacy.as_bytes()) }));
++    }
++    let expected: Vec<_> = (0..65).map(|unit| format!("UNIT {unit:03}")).collect();
++    assert_eq!(
++        source_units, expected,
++        "each child source paragraph must survive once and in order across partial row cuts"
++    );
++    assert!(tables >= 2, "exercise repeated child fragments");
++    let saved_after = entries(core.export_hwpx_native().expect("read-only export after"));
++    assert_eq!(
++        saved_after, saved_before,
++        "render queries must not change any saved ZIP entry"
++    );
++    assert_eq!(
++        digest(std::fs::read(file).unwrap()),
++        original_sha,
++        "the public original is read only"
++    );
++    if let Some(folder) = std::env::var_os("MCP_NESTED_ROWS_REPORT_DIR") {
++        std::fs::create_dir_all(&folder).unwrap();
++        let report = json!({ "input": relative, "inputSha256": original_sha, "pageCount": core.page_count(), "tables": tables, "sourceUnits": source_units.len(), "pages": pages, "savedEntries": saved_after });
++        std::fs::write(
++            Path::new(&folder).join(format!("{name}.json")),
++            serde_json::to_vec_pretty(&report).unwrap(),
++        )
++        .unwrap();
++    }
++}
++
++#[test]
++fn complete_and_partial_auto_rows_preserve_all_child_owners() {
++    verify("nested-auto-row");
++}
++
++#[test]
++fn one_cell_mixed_child_keeps_its_source_units_across_queries() {
++    verify("nested-mixed-cell");
++}
