@@ -215,3 +215,23 @@ test("붙인 <style> 읽기는 중괄호 없는 긴 글·긴 선택자에서도 
   }
   assert.equal(classRules(`${"p{a:b}".repeat(100)}.xl65{color:red}`)[".xl65"], "color:red");
 });
+
+test("손으로 넣은 XML 금지 제어 문자(\\f·\\u0001·짝 없는 서로게이트)는 저장 때 정리돼 다시 열린다 (DOCX·HWPX)", () => {
+  const dirty = "가\f나\u0001다\r라\uD800마";
+  const clean = "가 나다라마";
+  for (const kind of ["docx", "hwpx"]) {
+    const doc = kind === "docx" ? docxSample() : sampleDocument();
+    const store = createStore();
+    const pm = kind === "docx" ? docxToDoc(doc, store) : hwpxToDoc(doc, store);
+    let start = null;
+    pm.forEach((node, offset) => { if (start === null && node.type.name === "paragraph" && node.content.size) start = offset + 1; });
+    const state = EditorState.create({ doc: pm, selection: TextSelection.create(pm, start) });
+    const edited = state.apply(state.tr.insertText(dirty, start));
+    if (kind === "docx") docToDocx(edited.doc, doc, store); else docToHwpx(edited.doc, doc, store);
+    const bytes = doc.toBytes();
+    const saved = kind === "docx" ? DocxDocument.load(bytes) : HwpxDocument.load(bytes);
+    const xml = serializeNode(kind === "docx" ? saved.body : saved.sections[0].xml.root);
+    assert.doesNotMatch(xml, /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF]/, kind);
+    assert.ok(xml.includes(clean), `${kind}: 정리된 글이 남는다`);
+  }
+});

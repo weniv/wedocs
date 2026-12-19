@@ -7,6 +7,7 @@
 // 쓸 때: 처음 읽은 모양에서 바뀌지 않은 문단·표는 원래 XML을 그대로 다시 쓴다. 바뀐 것만 새로 만든다.
 import { child, cloneNode, findAll, isEl } from "../../../common/xml.js";
 import { TCPR_ORDER, TWIP, parseMargins, parseTableBorders, setChild, borderAttrs } from "../../../docx/styles.js";
+import { cleanXmlText } from "../../../common/xmlText.js";
 import { gridColumns, isRunLevel, markCharPr, objectKind, inlineText, paragraphContext, paragraphItems, rebuildParagraph, tableGrid, tableStyleOf } from "../../../docx/text.js";
 import { nodeHints } from "../plugins.js";
 import { schema, cpOf } from "../schema.js";
@@ -291,7 +292,7 @@ const paragraphElement = (writer, node) => {
     const wraps = wrap ? wrap.attrs.keys.split(" ").filter(Boolean).map((key) => store.get(key)).filter(Boolean) : [];
     const cp = String((inline.isText ? cpOf(inline.marks) : inline.attrs.cp) ?? lastCp ?? node.attrs.emptyCp);
     lastCp = cp;
-    if (inline.isText) items.push({ type: "text", text: inline.text, charPr: cp, wraps });
+    if (inline.isText) items.push({ type: "text", text: cleanXmlText(inline.text), charPr: cp, wraps });
     else if (inline.type.name === "br") items.push({ type: "inline", el: { name: "w:br", attrs: {}, children: [] }, charPr: cp, wraps });
     else if (inline.type.name === "tab") items.push({ type: "inline", el: cloneNode(store.get(inline.attrs.xml) || { name: "w:tab", attrs: {}, children: [] }), charPr: cp, wraps });
     else if (inline.type.name === "object") {

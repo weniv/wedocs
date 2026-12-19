@@ -5,6 +5,14 @@ import { markdownInline, markdownToBlocks } from "./markdown.js";
 // Unpaired surrogates must be rejected before TextEncoder replaces them with U+FFFD.
 const invalidCharacter = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/u;
 
+/** 손으로 입력·붙여넣은 글을 XML에 쓰기 전에 정리한다: 쪽 넘김(\f)은 공백, \r과 나머지 제어 문자·짝 없는 서로게이트는 지운다. */
+export const cleanXmlText = (value) => {
+  const text = String(value ?? "");
+  if (!invalidCharacter.test(text)) return text;
+  return text.replace(/\f/g, " ").replace(/\r/g, "").replace(/[\u0000-\u0008\u000B\u000E-\u001F\uFFFE\uFFFF]/g, "")
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+};
+
 /** Validate incoming text only. Untouched source XML retains its original bytes. */
 export const assertXmlTextInput = (value, ErrorType = TypeError) => {
   const pending = [value], seen = new WeakSet();

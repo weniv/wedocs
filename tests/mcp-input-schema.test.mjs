@@ -63,7 +63,8 @@ test('실제 정수 및 수 한계를 finite 값으로 검사하고 숫자 문�
   for(const value of [1,50])assert.equal(check('undo_last_edit',{path,steps:value}),null);
   assert.equal(check('undo_last_edit',{path}),null);
   for(const value of [NaN,Infinity,-Infinity,'2',false,null])assert.match(check('format_text',{path,find:'x',size:value}),/arguments\.size/);
-  for(const value of [0,-1,1.5])assert.equal(check('format_text',{path,find:'x',size:value}),null);
+  for(const value of [0,-1,201])assert.match(check('format_text',{path,find:'x',size:value}),/arguments\.size/);
+  for(const value of [1,1.5,200])assert.equal(check('format_text',{path,find:'x',size:value}),null);
   for(const value of [0,255,18001,256.5])assert.notEqual(check('read_document',{path,max_chars:value}),null);
   for(const value of [256,18000])assert.equal(check('read_document',{path,max_chars:value,offset:0}),null);
 });
@@ -120,7 +121,7 @@ test('unknown 속성은 JSON Schema 기본대로 허용하며 명시된 false에
   const extra=JSON.parse('{"unknown-secret":{"nested":false},"constructor":0,"__proto__":{"secret":"value"}}');
   assert.equal(defaultAllowed(extra),null);
   assert.equal(explicitAllowed(extra),null);
-  assert.equal(check('format_text',{path,find:'x',unknownOption:{nested:0}}),null);
+  assert.equal(check('format_text',{path,find:'x',unknownOption:{nested:0}}),'arguments.* is not allowed.','공개 도구는 모르는 인자를 거절한다');
   assert.equal(compileInputSchema({type:'object',additionalProperties:false})(extra),'arguments.* is not allowed.');
   assert.equal(check('format_table',{path,table:1,format:{unknownOption:false}}),'arguments.format.* is not allowed.');
 });
@@ -183,7 +184,7 @@ test('스키마를 컴파일한 뒤 원래 스키마의 변경으로 검증 규�
 
 test('지원하지 않는 keyword는 루트·properties·items·동적 키 스키마 어디서든 컴파일 실패한다',()=>{
   for(const schema of [
-    {type:'string',minLength:1},{type:'string',pattern:'x'},{allOf:[]},
+    {type:'string',minLength:1},{type:'string',format:'uri'},{allOf:[]},
     {properties:{known:{type:'string',format:'email'}}},
     {items:{type:'string',default:'x'}},{additionalProperties:{type:'string',const:'x'}},
   ])assert.throws(()=>compileInputSchema(schema),/Invalid input schema .*unsupported keyword/);
@@ -216,4 +217,15 @@ test('진단에는 알려진 스키마 경로와 wildcard만 있고 사용자 �
   const input=frozen({enabled:false});
   assert.equal(compileInputSchema(schema)(input),null);
   assert.deepEqual(input,{enabled:false});
+});
+
+test('format_text·format_paragraphs는 크기·색·간격의 범위를 스키마에서 거절한다',()=>{
+  for(const bad of [{size:-5},{size:1e9},{color:'red'}])assert.match(check('format_text',{path,find:'가',bold:true,...bad})??'', /size|color/);
+  for(const bad of [{line_spacing:-1},{space_after:-1},{indent:1e9}])assert.match(check('format_paragraphs',{path,from:1,...bad})??'', /line_spacing|space_after|indent/);
+  assert.equal(check('format_text',{path,find:'가',size:12,color:'#C00000'}),null);
+});
+
+test('모든 도구는 스키마에 없는 인자를 거절한다 (오타가 성공처럼 보이지 않게)',()=>{
+  for(const tool of TOOLS)assert.equal(tool.inputSchema.additionalProperties,false,tool.name);
+  assert.match(check('read_document',{path,path2:'x'}),/not allowed/);
 });

@@ -85,3 +85,16 @@ test("그림 크기 읽기", () => {
   assert.deepEqual(imageInfo(TINY_PNG), { width: 2, height: 3, ext: "png" });
   assert.equal(imageInfo(new Uint8Array([1, 2, 3])), null);
 });
+
+test("HWPX AI: 가운데 정렬 문단 뒤에 넣은 본문은 가운데 정렬을 물려받지 않는다", async () => {
+  const { FORMATS } = await import("../desktop/formats.js");
+  const { findAll } = await import("../desktop/common/xml.js");
+  const format = FORMATS.hwpx;
+  const doc = sampleDocument("# 제목\n\n첫 문단");
+  format.runCommand(doc, "format_paragraphs", { from: 2, align: "center" });
+  format.runCommand(doc, "insert_content", { after: 2, markdown: "새 본문" });
+  const paragraphs = findAll(doc.sections[0].xml.root, "hp:p");
+  const inserted = paragraphs.find((p) => JSON.stringify(p).includes("새 본문"));
+  assert.ok(inserted);
+  assert.notEqual(doc.header.paraPr(inserted.attrs.paraPrIDRef)?.align, "CENTER");
+});

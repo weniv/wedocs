@@ -232,3 +232,44 @@ test("파일 저장: 로컬 NTFS 디스크는 지금처럼 원본 위로 바로 
     assert.equal(await replaceModeOf(String.raw`\\server\share\문서.hwpx`), "swap", "UNC 경로는 안전한 쪽");
   } finally { if (before !== undefined) process.env.WEDOCS_REPLACE_MODE = before; }
 });
+
+test("파일 저장: 읽기 전용 파일은 재시도 없이 바로 읽기 전용이라고 알리고 원본을 지키며, 오류 문구가 해요체로 나온다", async (t) => {
+  const { describeSaveError, describeFileCode } = createRequire(import.meta.url)("../desktop/main/files.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kodocs-readonly-")), file = path.join(root, "문서.hwpx");
+  t.after(() => { fs.chmodSync(file, 0o666); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.writeFileSync(file, "원본");
+  fs.chmodSync(file, 0o444);
+  const started = Date.now();
+  const error = await writeFileSafely(file, Buffer.from("수정")).then(() => null, (e) => e);
+  assert.equal(error?.code, "READ_ONLY");
+  assert.ok(Date.now() - started < 1000, "2초 재시도 없이 바로 실패한다");
+  assert.match(describeSaveError(error), /^읽기 전용 파일이에요/);
+  assert.equal(fs.readFileSync(file, "utf8"), "원본");
+  assert.deepEqual(fs.readdirSync(root), ["문서.hwpx"], "임시 파일이 남지 않는다");
+  for (const code of ["ENOENT", "EIO", "ENETUNREACH", "UNKNOWN", "ENAMETOOLONG", "EROFS"]) assert.match(describeSaveError({ code, message: "EIO: raw" }), /요\.$/, code);
+  assert.equal(describeFileCode("EXYZ"), undefined);
+});
+
+test("파일 열기: 확장자만 docx·hwpx인 zip과 깨진 zip은 열지 못했다고 알리고, 진짜 문서는 연다", async (t) => {
+  const { zipSync } = await import("fflate");
+  const { createBlankDocument } = await import("../desktop/docx/blank.js");
+  const { sampleDocument } = await import("./helpers.mjs");
+  const { readOpenableFile } = createRequire(import.meta.url)("../desktop/main/files.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kodocs-open-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (name, bytes) => { const file = path.join(root, name); fs.writeFileSync(file, bytes); return file; };
+  const other = zipSync({ "readme.txt": new TextEncoder().encode("hi") });
+  await assert.rejects(readOpenableFile(write("가짜.docx", other)), { code: "NOT_DOC", message: /Word 문서 파일이 아니에요/ });
+  await assert.rejects(readOpenableFile(write("가짜.hwpx", other)), { code: "NOT_DOC" });
+  await assert.rejects(readOpenableFile(write("깨짐.docx", Buffer.concat([Buffer.from("PK"), Buffer.alloc(200, 7)]))), { code: "NOT_DOC" });
+  assert.ok((await readOpenableFile(write("진짜.docx", createBlankDocument({ title: "시험" }).toBytes()))).bytes.length);
+  assert.ok((await readOpenableFile(write("진짜.hwpx", sampleDocument().toBytes()))).bytes.length);
+});
+
+test("다른 이름으로 저장: 지금 열린 파일과 같은 경로를 골라도 외부 수정 검사(expectedRevision)를 넘긴다", () => {
+  const main = fs.readFileSync(new URL("../desktop/main/main.cjs", import.meta.url), "utf8");
+  const save = main.slice(main.indexOf('ipcMain.handle("doc:save"'));
+  assert.match(save, /const sameFile = \(!chosenPath \|\| !!expectedRevision\) && samePath\(filePath, originalPath\)/);
+  assert.match(save, /\.\.\.\(sameFile \? \{ expectedRevision \} : \{\}\)/);
+  assert.doesNotMatch(save.slice(0, 3000), /\.\.\.\(!chosenPath && samePath\(filePath, originalPath\) \? \{ expectedRevision \}/);
+});

@@ -122,14 +122,22 @@ const DocView = ({ bytes, format, reveal, zoom, onZoom, onReady, onLook, onDirty
   const [pages, setPages] = useState({ pages: 1, stride: 0, height: 0 });
 
   useEffect(() => {
-    const instance = createEditor(mountRef.current, {
-      bytes,
-      format,
-      gap: () => GAP,
-      onNotice: (message) => onNotice?.(message),
-      onChange: ({ dirty }) => onDirty(dirty),
-      onPages: (info) => setPages((current) => (current.pages === info.pages && current.stride === info.stride ? current : info)),
-    });
+    let instance;
+    try {
+      instance = createEditor(mountRef.current, {
+        bytes,
+        format,
+        gap: () => GAP,
+        onNotice: (message) => onNotice?.(message),
+        onChange: ({ dirty }) => onDirty(dirty),
+        onPages: (info) => setPages((current) => (current.pages === info.pages && current.stride === info.stride ? current : info)),
+      });
+    } catch (error) {
+      // 열기 검사를 지나도 속이 깨진 문서는 화면 전체가 멈추지 않게 알리고 이 탭만 비워 둔다
+      console.warn("[wedocs] 문서를 열지 못했어요.", error);
+      onNotice?.(`문서를 열지 못했어요. ${error?.message || ""}`.trim());
+      return undefined;
+    }
     setEditor(instance);
     onReady(instance);
     const publish = () => {

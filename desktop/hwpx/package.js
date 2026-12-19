@@ -4,6 +4,7 @@
 // Contents/header.xml(글꼴·글자 모양·문단 모양·스타일), Contents/section0.xml…(본문), BinData/(그림).
 // 고치지 않은 부분은 읽은 그대로 다시 넣는다.
 import { unzipSync, zipSync } from "fflate";
+import { unzipLimits } from "../common/zipLimits.js";
 import { readZipEntries, zipDocument } from "../common/zip.js";
 import { child, cloneNode, elements, parseXml, serializeXml } from "../common/xml.js";
 import { createHeader } from "./header.js";
@@ -61,9 +62,11 @@ export class HwpxDocument {
   /** @param {Uint8Array} bytes */
   static load(bytes) {
     let entries;
+    const limits = unzipLimits();
     try {
-      entries = unzipSync(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+      entries = unzipSync(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { filter: limits.filter });
     } catch {
+      if (limits.exceeded()) throw new HwpxError("문서가 너무 커서 열 수 없어요.", "TOO_LARGE");
       throw new HwpxError("HWPX 파일이 아니에요 (zip으로 열리지 않아요).", "NOT_HWPX");
     }
     const doc = new HwpxDocument();

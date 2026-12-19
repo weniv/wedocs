@@ -327,6 +327,10 @@ const checkReportTables = (blocks, add) => {
     if (block.cells.some((cell) => cell.nested)) add(block.block, "check", "표 안의 표", `표 ${block.table} — 칸 안에 또 표가 있어요. 표를 나누면 사람도 AI도 읽기 쉬워요.`);
     const rows = new Set(block.cells.map((cell) => cell.row)).size, cols = new Set(block.cells.map((cell) => cell.col)).size;
     if (rows < 3 || cols < 2) return;
+    // insert_design 일정표(● 로 기간을 표시한 표)는 제목 칸이 이미 있어 표 제목 점검에서 뺀다
+    // 둘째 행부터 첫 열 밖의 칸이 모두 "●"나 빈 칸이어야 한다 (●를 표시로 쓴 비교표·평가표는 글이 섞여 있어 그대로 점검한다)
+    const top = Math.min(...block.cells.map((cell) => cell.row)), grid = block.cells.filter((cell) => cell.row > top && cell.col > 0);
+    if (grid.some((cell) => cell.text === "●") && grid.every((cell) => cell.text === "●" || !cell.text.trim())) return;
     const before = blocks.slice(Math.max(0, index - 2), index).filter((item) => item.kind === "text" && item.text.trim()).map((item) => item.text);
     if (![block.caption, ...before].some((text) => /표\s*\d+/.test(text || ""))) untitled.push(block);
   });

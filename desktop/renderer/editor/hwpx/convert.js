@@ -4,6 +4,7 @@
 // 쓸 때: 처음 읽은 모양에서 바뀌지 않은 문단·표는 원래 XML을 그대로 다시 쓴다 (한글이 계산해 둔 줄 배치까지).
 //        바뀐 문단만 새로 만들고, 그 문단의 줄 배치는 빼서 한글이 열 때 다시 계산하게 둔다.
 import { cloneNode, child, elements, findAll } from "../../../common/xml.js";
+import { cleanXmlText } from "../../../common/xmlText.js";
 import { cellParagraphs, dropLayout, inlineText, lastCharPr, paragraphItems, rebuildParagraph, tableOnlyTables } from "../../../hwpx/text.js";
 import { schema, cpOf } from "../schema.js";
 import { nodeHints } from "../plugins.js";
@@ -309,7 +310,7 @@ const paragraphElement = (node, store, { rebuild = false } = {}) => {
     if (inline.isText) {
       const cp = cpOf(inline.marks) ?? lastCp ?? node.attrs.emptyCp;
       lastCp = cp;
-      items.push({ type: "text", text: inline.text, charPr: String(cp) });
+      items.push({ type: "text", text: cleanXmlText(inline.text), charPr: String(cp) });
       return;
     }
     const cp = String(inline.attrs.cp ?? lastCp ?? node.attrs.emptyCp);

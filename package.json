@@ -1,7 +1,7 @@
 {
   "name": "wedocs",
   "private": true,
-  "version": "1.7.3",
+  "version": "1.7.4",
   "description": "HWPX·Word(DOCX) 문서 편집기 — AI(Claude·ChatGPT)가 편집하는 모습을 그대로 보며 함께 쓰는 문서",
   "author": "WENIV",
   "license": "MIT",

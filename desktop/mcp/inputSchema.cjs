@@ -3,7 +3,7 @@
 const KEYWORDS = new Set([
   "type", "properties", "required", "additionalProperties", "items",
   "minimum", "maximum", "exclusiveMinimum", "minItems", "maxItems",
-  "minProperties", "enum", "description",
+  "minProperties", "enum", "description", "pattern",
 ]);
 const TYPES = new Set(["null", "boolean", "object", "array", "number", "integer", "string"]);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -88,6 +88,11 @@ function compileInputSchema(schema) {
         if (!Number.isInteger(node[keyword]) || node[keyword] < 0) invalidSchema(where, `${keyword} must be a nonnegative integer`);
         limits[keyword] = node[keyword];
       }
+      let pattern = null;
+      if (own(node, "pattern")) {
+        if (typeof node.pattern !== "string") invalidSchema(where, "pattern must be a string");
+        try { pattern = new RegExp(node.pattern); } catch { invalidSchema(where, "pattern must be a valid regular expression"); }
+      }
       let enumeration = null;
       if (own(node, "enum")) {
         if (!Array.isArray(node.enum)) invalidSchema(where, "enum must be an array");
@@ -113,6 +118,7 @@ function compileInputSchema(schema) {
       return (value) => {
         if (types && !types.some((type) => matchesType(value, type))) return `${where} must be ${types.join(" or ")}.`;
         if (enumeration && !enumeration.some((candidate) => jsonEqual(value, candidate))) return `${where} must match an allowed enum value.`;
+        if (pattern && typeof value === "string" && !pattern.test(value)) return `${where} must match ${node.pattern}.`;
         if (typeof value === "number") {
           if (!Number.isFinite(value)) return `${where} must be finite.`;
           if (own(limits, "minimum") && value < limits.minimum) return `${where} must be at least ${limits.minimum}.`;

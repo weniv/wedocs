@@ -14,7 +14,7 @@ const { pathToFileURL } = require("node:url");
 const { buildMenu } = require("./menu.cjs");
 const { createSettings } = require("./settings.cjs");
 const { runtimeCacheKey, prepareRuntimeCache } = require("./runtimeCache.cjs");
-const { DOC_TYPES, DOC_EXTENSIONS, HWP, describeSaveError, formatOfPath, isOldDocPath, isOpenablePath, readOpenableFile, writeFileSafely } = require("./files.cjs");
+const { DOC_TYPES, DOC_EXTENSIONS, HWP, describeFileCode, describeSaveError, formatOfPath, isOldDocPath, isOpenablePath, readOpenableFile, writeFileSafely } = require("./files.cjs");
 const { startBridge } = require("./aiBridge.cjs");
 const { createAiRequests, waitForAiDocument } = require("./aiRequests.cjs");
 const { canonicalPath } = require("../common/pathAccess.cjs");
@@ -595,7 +595,7 @@ const loadDocFile = async (filePath, win) => {
       settings.removeRecent(filePath);
       refreshMenu();
     }
-    await showError(win, `'${path.basename(filePath)}'을(를) 열지 못했어요.`, error.code === "ENOENT" ? "파일이 없어요." : error.message);
+    await showError(win, `'${path.basename(filePath)}'을(를) 열지 못했어요.`, error.code === "ENOENT" ? "파일이 없어요." : describeFileCode(error.code) || error.message);
     return null;
   }
 };
@@ -1374,11 +1374,13 @@ ipcMain.handle("doc:save", async (event, { bytes, saveAs = false, target = null,
     if (cancelled()) return { error: "AI 부탁을 취소했어요.", code: "CANCELLED" };
     if (state.closed || state.loadId !== loadId) return { error: "저장하는 동안 다른 문서를 열었어요. 현재 문서를 다시 저장해 주세요." };
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const expectedCanonicalPath = !chosenPath && samePath(filePath, originalPath) && typeof expectedRevision?.canonicalPath === "string"
+    // 다른 이름으로 저장에서 지금 열린 파일과 같은 경로를 골라도 외부 수정 검사는 한다 (덮어쓰기 확인 창은 운영체제 몫)
+    const sameFile = (!chosenPath || !!expectedRevision) && samePath(filePath, originalPath);
+    const expectedCanonicalPath = sameFile && typeof expectedRevision?.canonicalPath === "string"
       ? expectedRevision.canonicalPath : canonicalPath(filePath);
     const revision = await writeFileSafely(filePath, data, {
       signal, expectedCanonicalPath,
-      ...(!chosenPath && samePath(filePath, originalPath) ? { expectedRevision } : {}),
+      ...(sameFile ? { expectedRevision } : {}),
       // MCP의 save_as는 이미 있는 파일에 쓰지 않는다. 저장 창에서 선택한 경로만 덮어쓰기를 허용한다.
       exclusive: !chosenPath && !!target && !samePath(filePath, originalPath),
     });

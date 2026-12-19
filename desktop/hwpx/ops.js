@@ -7,6 +7,7 @@
 // 표는 따로 "표 1, 표 2 …"로도 부른다. 칸은 행·열 1부터.
 import { child, cloneNode, elements, findAll } from "../common/xml.js";
 import { OpError, prepareFieldValues } from "../common/commands.js";
+import { checkParagraphLook, checkTextLook } from "../common/formatInput.js";
 import { manyMessage, notFoundMessage } from "../common/findHints.js";
 import { borderReading, columnRatio, describeCellBorder, everyCell, paddingUnits, planCellBorders, resolveCells } from "../common/cells.js";
 import { acceptsTableRowValues, prepareTableRows, validateTableRowCells } from "../common/tableRows.js";
@@ -144,12 +145,14 @@ const commonCharPr = (doc) => {
 const sameWithoutBreak = (doc, paraPr) => (doc.header.paraPr(paraPr)?.pageBreakBefore ? String(doc.header.ensureParaPr(paraPr, { pageBreakBefore: false })) : paraPr);
 
 /** 본문 문단의 모양 (스타일 "바탕글"/"본문"이나 가장 많이 쓴 모양) */
+const CENTERED = new Set(["CENTER", "RIGHT"]);
 const bodyFormat = (doc) => {
   const normal = doc.header.style(0);
   const charPr = commonCharPr(doc);
   const paragraphs = listBlocks(doc).filter((block) => block.kind === "paragraph" && paragraphText(block.p).trim());
   // 가장 많이 쓴 글자 모양을 쓰는 문단의 문단 모양
-  const sample = paragraphs.find((block) => firstTextCharPr(block.p) === charPr);
+  // 가운데·오른쪽 정렬 문단은 본보기로 쓰지 않는다 (새 본문이 정렬을 물려받지 않게)
+  const sample = paragraphs.find((block) => firstTextCharPr(block.p) === charPr && !CENTERED.has(doc.header.paraPr(block.p.attrs.paraPrIDRef)?.align));
   return {
     paraPr: sameWithoutBreak(doc, sample?.p.attrs.paraPrIDRef ?? String(normal?.paraPr ?? 0)),
     style: sample?.p.attrs.styleIDRef ?? "0",
@@ -859,6 +862,7 @@ export const insertContent = (doc, { after, before, markdown, like, plain = fals
     const anchorLook = doc.header.charPr(format.charPr);
     const bodyLook = doc.header.charPr(bodyFormat(doc).charPr);
     if (anchorLook && bodyLook && (anchorLook.size > bodyLook.size || (anchorLook.bold && !bodyLook.bold))) format = bodyFormat(doc);
+    else if (CENTERED.has(doc.header.paraPr(format.paraPr)?.align)) format = bodyFormat(doc);
   } else format = bodyFormat(doc);
   const root = anchor ? sectionOf(doc, anchor) : doc.sections[0].xml.root;
   const page = pageOf(root);
@@ -1173,6 +1177,7 @@ export const formatText = (doc, { find, all = false, block: onlyBlock, ...patch 
   if (!needle) throw new OpError("모양을 바꿀 글(find)을 주세요.");
   const look = {};
   for (const key of ["bold", "italic", "underline", "strike"]) if (patch[key] !== undefined) look[key] = !!patch[key];
+  checkTextLook(patch, OpError);
   if (patch.color) look.color = patch.color;
   if (patch.size) look.size = Number(patch.size);
   if (patch.font) look.font = String(patch.font);
@@ -1247,6 +1252,7 @@ export const formatParagraphs = (doc, { from, to = from, align, line_spacing: li
     if (!ALIGN_CODES[align]) throw new OpError("align은 left, center, right, justify, distribute 중 하나예요.");
     patch.align = ALIGN_CODES[align];
   }
+  checkParagraphLook({ lineSpacing, left, indent, before, after }, OpError);
   if (lineSpacing !== undefined) patch.lineSpacing = Number(lineSpacing);
   if (left !== undefined) patch.left = Number(left) * 100;
   if (indent !== undefined) patch.indent = Number(indent) * 100;

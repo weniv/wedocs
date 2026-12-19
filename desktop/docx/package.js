@@ -5,6 +5,7 @@
 // word/theme/theme1.xml(테마 글꼴), word/_rels/document.xml.rels(그림·링크 등 연결), word/media/(그림).
 // 고치지 않은 부분은 읽은 그대로 다시 넣는다. 읽은 XML도 처음 모양 그대로 다시 쓴다 (common/xml.js).
 import { unzipSync, zipSync } from "fflate";
+import { unzipLimits } from "../common/zipLimits.js";
 import { readZipEntries, zipDocument } from "../common/zip.js";
 import { child, cloneNode, elements, parseXml, serializeXml } from "../common/xml.js";
 import { createDocxStyles } from "./styles.js";
@@ -106,9 +107,11 @@ export class DocxDocument {
   /** @param {Uint8Array} bytes */
   static load(bytes) {
     let entries;
+    const limits = unzipLimits();
     try {
-      entries = unzipSync(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+      entries = unzipSync(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { filter: limits.filter });
     } catch {
+      if (limits.exceeded()) throw new DocxError("문서가 너무 커서 열 수 없어요.", "TOO_LARGE");
       throw new DocxError("DOCX 파일이 아니에요 (zip으로 열리지 않아요).", "NOT_DOCX");
     }
     const doc = new DocxDocument();

@@ -91,6 +91,10 @@ test("보고서: 표 제목과 표 안의 표를 본다", () => {
   assert.deepEqual(rules([table(rows)], "report"), ["check:표 제목"]);
   assert.deepEqual(rules([table(rows, { caption: "표 1. 현황" })], "report"), []);
   assert.deepEqual(rules([...lines("표 1. 현황"), { ...table(rows), block: 2 }], "report"), []);
+  // insert_design 일정표(● 표시)는 표 제목 점검에서 뺀다
+  assert.deepEqual(rules([table([["할 일", "1월", "2월"], ["조사", "●", ""], ["교육", "", "●"]])], "report"), []);
+  // ●를 표시로 쓴 일반 비교표는 글이 섞여 있어 그대로 점검한다
+  assert.deepEqual(rules([table([["항목", "A안", "B안"], ["비용", "●", "높음"], ["속도", "○", "●"]])], "report"), ["check:표 제목"]);
   const nested = table(rows); nested.cells[3].nested = true;
   assert.ok(rules([nested], "report").includes("check:표 안의 표"));
 });

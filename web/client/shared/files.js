@@ -4,6 +4,7 @@
 // 그 밖의 브라우저는 <input type=file>로 열고, 저장하면 내려받기 폴더에 내려받는다.
 // 고르기 창은 탭 틀(맨 위 창)에서 띄운다. 사용자가 누른 것(활성화)은 문서 화면(iframe)에서 맨 위 창으로 올라가지만 거꾸로는 가지 않아서다.
 
+import { documentZipProblem } from "../../../desktop/common/zipCheck.js";
 import { assertFileUnchanged, fileRevision } from "./fileSafety.js";
 
 export const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".bmp"];
@@ -57,6 +58,8 @@ export const readDocument = async (file) => {
   if (hwp) return { format: HWP.to, bytes, importedFrom: "hwp", losses: 0 };
   if (isCompound(bytes) && INSIDE_OLD[format]) throw new Error(INSIDE_OLD[format]);
   if (!isZip(bytes)) throw new Error(`${DOC_TYPES[format].label} 파일이 아니에요.`);
+  const problem = documentZipProblem(bytes, format, DOC_TYPES[format].label);
+  if (problem) throw new Error(problem);
   return { format, bytes };
 };
 

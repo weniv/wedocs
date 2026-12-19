@@ -61,6 +61,36 @@ test("MCP: 시작·도구 목록", async () => {
   }
 });
 
+test("MCP(앱 없이): 사본을 만든 뒤 원본이 바뀌면 옛 사본에 잇지 않고 새 사본을 만든다", async () => {
+  const env = setup();
+  try {
+    const file = path.join(env.docs, "계획서.hwpx");
+    await env.ok("replace_text", { path: "계획서.hwpx", find: "기초 과정", replace: "입문 과정" });
+    const later = new Date(Date.now() + 60000);
+    fs.utimesSync(file, later, later); // 사용자가 원본을 직접 고친 것으로 본다
+    const again = await env.ok("replace_text", { path: "계획서.hwpx", find: "심화 과정", replace: "고급 과정" });
+    assert.match(again, /원본이 바뀌어서/);
+    assert.equal(fs.readdirSync(env.docs).filter((name) => name.includes("AI 수정")).length, 2);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("MCP(앱 없이): 사본을 만든 뒤 원본이 지워져도 앞서 만든 사본에 이어 고친다", async () => {
+  const env = setup();
+  try {
+    const file = path.join(env.docs, "계획서.hwpx");
+    await env.ok("replace_text", { path: "계획서.hwpx", find: "기초 과정", replace: "입문 과정" });
+    fs.rmSync(file); // 원본이 지워지거나 옮겨진 경우
+    const again = await env.ok("replace_text", { path: "계획서.hwpx", find: "심화 과정", replace: "고급 과정" });
+    assert.doesNotMatch(again, /원본이 바뀌어서/);
+    assert.match(again, /앞서 만든 사본에 이어서/);
+    assert.equal(fs.readdirSync(env.docs).filter((name) => name.includes("AI 수정")).length, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
 test("MCP: 잘못된 method·id·params를 받아도 다음 요청을 계속 처리한다", async () => {
   const messages = [], server = createServer({ userDataDir: os.tmpdir(), write: (message) => messages.push(message) });
   for (const bad of [null, [], { jsonrpc: "2.0", id: 1, method: { toString: 0 } }, { jsonrpc: "2.0", id: {}, method: "ping" }]) {

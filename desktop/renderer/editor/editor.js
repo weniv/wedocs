@@ -12,6 +12,7 @@ import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { goToNextCell, tableEditing, fixTables } from "prosemirror-tables";
 import { serializeNode } from "../../common/xml.js";
+import { cleanXmlText } from "../../common/xmlText.js";
 import { MAX_IMAGE_BYTES, imageInfo, isInsertableImageType } from "../../common/image.js";
 import { schema, cpOf } from "./schema.js";
 import { createStore } from "./store.js";
@@ -22,7 +23,7 @@ import { aiFlashKey, aiFlashPlugin, fieldHintPlugin, findKey, findPlugin, pagina
 import * as cmd from "./commands.js";
 import { addRowAtTableEnd, deleteRowsByKey, insertRowBelow, tableKeysPlugin } from "./tableKeys.js";
 import { COPY_DOC_ATTR, COPY_LOOK_ATTR, prepareExternalHtml } from "./paste.js";
-import { DOMSerializer, Slice } from "prosemirror-model";
+import { DOMSerializer, Fragment, Slice } from "prosemirror-model";
 import { layoutInfo } from "./layoutReport.js";
 import { measurePicture, patchDrawing, pictureEditPlugin, pictureInfo, selectedPicture } from "./docx/pictureEdit.js";
 import { planZOrder } from "../../common/pictures.js";
@@ -97,6 +98,18 @@ const ensureCpPlugin = () =>
  * @param {HTMLElement} mount 편집기를 넣을 곳
  * @param {{ bytes: Uint8Array, format?: string, onChange?: (info) => void, onPages?: (info) => void, gap?: () => number }} options format: "hwpx" | "docx"
  */
+const cleanPastedText = (slice) => {
+  const map = (fragment) => {
+    const nodes = [];
+    fragment.forEach((node) => {
+      if (node.isText) { const text = cleanXmlText(node.text); if (text) nodes.push(text === node.text ? node : node.type.schema.text(text, node.marks)); }
+      else nodes.push(node.copy(map(node.content)));
+    });
+    return Fragment.fromArray(nodes);
+  };
+  return new Slice(map(slice.content), slice.openStart, slice.openEnd);
+};
+
 export const createEditor = (mount, { bytes, format: formatId, onChange, onPages, gap, onNotice = () => {} }) => {
   const format = editorFormat(formatId);
   const hdoc = format.load(bytes);
@@ -236,7 +249,9 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
     // 붙인 것이 목록 문단(• · 1.)으로 시작하면 커서 문단에 이어 붙이지 않고 새 문단으로 시작한다
     // (문단 끝에서 목록을 붙이면 첫 기호가 앞 문단 끝에 붙던 것. Word도 목록은 제 문단으로 붙는다)
     // 목록 구조(ul·ol·Word 목록)를 붙일 때만이다. "1. 목적" 같은 보통 글은 문단 가운데에 그대로 들어간다
-    transformPasted: (slice) => {
+    transformPasted: (pasted) => {
+      // 쪽 넘김(\f) 같은 XML 금지 문자를 붙이는 순간 정리한다 (저장하면 Word·한글이 못 여는 파일이 된다)
+      const slice = cleanPastedText(pasted);
       const listStart = pasteReport.listStart;
       pasteReport.listStart = false;
       if (listStart && slice.openStart > 0 && slice.content.firstChild?.type.name === "paragraph") return new Slice(slice.content, 0, slice.openEnd);

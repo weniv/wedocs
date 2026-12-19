@@ -220,6 +220,9 @@ export const createDocTools = ({ userDataDir, launch, live = true }) => {
   // 앱이 나중에 켜져도 이 연결에서 만든 작업 사본의 앞 수정을 이어 간다.
   const copies = new Map();
   const copyBindings = new Map();
+  // 사본을 만들 때 원본의 크기·수정 시각. 원본이 그 뒤 바뀌면 옛 사본에 이어 쓰지 않는다.
+  const copyOrigins = new Map();
+  const originStamp = (filePath) => { try { const st = fs.statSync(filePath); return `${st.size}:${Math.round(st.mtimeMs)}`; } catch { return null; } };
   const copyKey = (filePath) => {
     const resolved = path.resolve(filePath);
     return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -317,7 +320,13 @@ export const createDocTools = ({ userDataDir, launch, live = true }) => {
   const editFile = async (target, name, args) => {
     const key = copyKey(target.path);
     const known = copies.get(key);
-    const continuing = !!known && fs.existsSync(known);
+    let continuing = !!known && fs.existsSync(known);
+    let originChanged = false;
+    const nowStamp = continuing && copyOrigins.has(key) ? originStamp(target.path) : null;
+    // 원본이 지워졌거나 옮겨졌으면(null) 비교하지 않고 사본에 이어 간다
+    if (nowStamp !== null && copyOrigins.get(key) !== nowStamp) { continuing = false; originChanged = true; }
+    // 기준 시각은 원본을 읽기 전에 잰다 (읽는 사이 원본이 바뀌어도 옛 사본이 새 기준으로 굳지 않게)
+    const stampBefore = continuing ? null : originStamp(target.path);
     const { doc, result, revision, resolvedPath } = await runOnFile(continuing ? known : target.path, name, args);
     active();
     // 읽은 실제 파일 옆에 저장한다. 대기 중 원래 junction이 바뀌어도 다른 곳에 쓰지 않는다.
@@ -336,13 +345,21 @@ export const createDocTools = ({ userDataDir, launch, live = true }) => {
         output = workingCopyPath(resolvedPath);
       }
     }
-    if (output !== target.path) copies.set(key, output);
-    return `${result.text}\n→ wedocs를 켤 수 없어 파일에 바로 고쳤어요. 원본은 그대로 두고 ${continuing ? "앞서 만든 사본에 이어서" : `새 파일에${hwp}`} 저장했어요: ${output}\n(이어서 고칠 때는 이 파일을 path로 주세요.)`;
+    if (output !== target.path) { copies.set(key, output); if (!continuing) copyOrigins.set(key, stampBefore); }
+    const changedNote = originChanged ? "\n※ 앞서 만든 사본을 만든 뒤 원본이 바뀌어서, 옛 사본에 잇지 않고 지금 원본에서 새 사본을 만들었어요." : "";
+    return `${result.text}\n→ wedocs를 켤 수 없어 파일에 바로 고쳤어요. 원본은 그대로 두고 ${continuing ? "앞서 만든 사본에 이어서" : `새 파일에${hwp}`} 저장했어요: ${output}${changedNote}\n(이어서 고칠 때는 이 파일을 path로 주세요.)`;
   };
 
   const editCommand = async (name, args) => {
     assertXmlCommandInput(name, args, OpError);
-    const target = await resolveInput(args.path);
+    let target;
+    try { target = await resolveInput(args.path); } catch (error) {
+      // 원본이 지워지거나 옮겨졌어도 앞서 만든 사본이 있으면 거기에 이어 간다
+      const loose = error instanceof ToolError && /^파일이 없어요/.test(error.message) ? await resolveInput(args.path, { mustExist: false }) : null;
+      const copy = loose?.path ? copies.get(copyKey(loose.path)) : null;
+      if (!copy || !fs.existsSync(copy)) throw error;
+      target = loose;
+    }
     const current = await workingTarget(target);
     const knownLiveDocument = current.path && copyBindings.has(copyKey(current.path));
     try {

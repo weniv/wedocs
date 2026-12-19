@@ -164,3 +164,22 @@ test("표 칸 글은 마크다운으로 바꾸지 않는다", () => {
   run(doc, "set_table_cells", { table: 1, cells: [{ row: 2, col: 3, text: "규격 10*20*30 ~~할인~~" }] });
   assert.equal(cellText(tableGrid(listTables(doc)[0].tbl).rows[1].cells[2].tc), "규격 10*20*30 ~~할인~~");
 });
+
+test("글자·문단 모양: 범위를 벗어난 크기·색·간격은 고치기 전에 거절하고 문서를 바꾸지 않는다", async () => {
+  const { sampleDocument: sample } = await import("./helpers.mjs");
+  const { FORMATS } = await import("../desktop/formats.js");
+  const docx = FORMATS.docx.createBlank();
+  FORMATS.docx.fillBlank(docx, "홍길동 님");
+  for (const [format, doc] of [["hwpx", sample()], ["docx", docx]]) {
+    const runCommand = (target, name, args) => FORMATS[format].runCommand(target, name, args);
+    const before = Buffer.from(doc.toBytes());
+    for (const bad of [{ size: -5 }, { size: 1e9 }, { size: 0 }, { color: "red" }, { color: "#12" }]) {
+      assert.throws(() => runCommand(doc, "format_text", { find: "홍길동", bold: true, ...bad }), /size|color/, JSON.stringify(bad));
+    }
+    for (const bad of [{ line_spacing: -1 }, { line_spacing: 1e9 }, { space_after: -3 }, { indent: 1e9 }, { left: 1e9 }]) {
+      assert.throws(() => runCommand(doc, "format_paragraphs", { from: 1, ...bad }), /line_spacing|space_after|indent|left/, JSON.stringify(bad));
+    }
+    assert.deepEqual(Buffer.from(doc.toBytes()), before, "거절한 뒤 문서가 그대로다");
+    runCommand(doc, "format_text", { find: "홍길동", color: "#C00000", size: 12 });
+  }
+});

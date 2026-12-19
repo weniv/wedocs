@@ -482,8 +482,8 @@ const TOOLS = [
         italic: { type: "boolean" },
         underline: { type: "boolean" },
         strike: { type: "boolean" },
-        color: { type: "string", description: '"#C00000" 같은 색' },
-        size: { type: "number", description: "글자 크기 pt" },
+        color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$", description: '"#C00000" 같은 색' },
+        size: { type: "number", minimum: 1, maximum: 200, description: "글자 크기 pt" },
         font: { type: "string", description: '글꼴 이름 (예: "함초롬돋움", "맑은 고딕". wedocs에 든 무료 글꼴: "나눔명조", "리디바탕", "나눔스퀘어 네오", "페이퍼로지", "나눔손글씨 펜", "D2Coding" — Word 화면·인쇄에서는 PC에 없어도 그려지고, 한글(HWPX) 화면은 나눔명조·D2Coding만 그린다)' },
       },
       required: ["path", "find"],
@@ -501,11 +501,11 @@ const TOOLS = [
         from: BLOCK("처음 블록"),
         to: BLOCK("마지막 블록 (선택)"),
         align: { type: "string", enum: ["left", "center", "right", "justify", "distribute"] },
-        line_spacing: { type: "number", description: "줄 간격 % (예: 160)" },
-        left: { type: "number", description: "왼쪽 여백 pt" },
-        indent: { type: "number", description: "첫 줄 들여쓰기 pt (음수: 내어쓰기)" },
-        space_before: { type: "number", description: "문단 위 간격 pt" },
-        space_after: { type: "number", description: "문단 아래 간격 pt" },
+        line_spacing: { type: "number", minimum: 1, maximum: 1000, description: "줄 간격 % (예: 160)" },
+        left: { type: "number", minimum: -1000, maximum: 1000, description: "왼쪽 여백 pt" },
+        indent: { type: "number", minimum: -1000, maximum: 1000, description: "첫 줄 들여쓰기 pt (음수: 내어쓰기)" },
+        space_before: { type: "number", minimum: 0, maximum: 1000, description: "문단 위 간격 pt" },
+        space_after: { type: "number", minimum: 0, maximum: 1000, description: "문단 아래 간격 pt" },
         page_break: { type: "boolean", description: "이 문단 앞 쪽 나누기 켜기·끄기. 제목을 지웠다 다시 만들지 않고 기존 글·서식을 유지한다." },
       },
       required: ["path", "from"],
@@ -548,6 +548,14 @@ const TOOLS = [
 
 // Validate against the same schemas advertised by tools/list before importing
 // document engines, resolving files, requesting access or launching the app.
+// 스키마에 없는 인자는 오타일 가능성이 크다. 조용히 무시하지 않고 가능한 이름을 알려 거절한다.
+for (const tool of TOOLS) tool.inputSchema.additionalProperties = false;
+const unknownArguments = (tool, args) => {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  const known = Object.keys(tool.inputSchema.properties || {});
+  const extra = Object.keys(args).filter((key) => !known.includes(key));
+  return extra.length ? `알 수 없는 인자: ${extra.join(", ")} (가능한 이름: ${known.join(", ") || "없음"})` : null;
+};
 const INPUT_VALIDATORS = new Map(TOOLS.map(tool => [tool.name, compileInputSchema(tool.inputSchema)]));
 
 /** 도구 결과 글의 상한. AI 앱이 받는 한도(Claude Code 기본 25,000토큰)를 넘으면 결과를 통째로 버리므로 줄 경계에서 자른다 */
@@ -634,6 +642,8 @@ const createServer = ({ userDataDir, appDir, live = true, write }) => {
   const callTool = async ({ name, arguments: args = {}, _meta: meta } = {}, signal = null, { modern = false } = {}) => {
     const validate = INPUT_VALIDATORS.get(name);
     if (!validate) return { content: [{ type: "text", text: `알 수 없는 도구: ${name}` }], isError: true };
+    const unknown = unknownArguments(TOOLS.find((tool) => tool.name === name), args);
+    if (unknown !== null) return { content: [{ type: "text", text: `도구 인자를 확인해 주세요. ${unknown}` }], isError: true };
     const argumentError = validate(args);
     if (argumentError !== null) return { content: [{ type: "text", text: `도구 인자를 확인해 주세요. ${argumentError}` }], isError: true };
     if (name === "use_skill") {

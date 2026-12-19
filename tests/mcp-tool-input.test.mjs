@@ -32,6 +32,11 @@ const badRequests=[
  ['read budget minimum','read_document',{max_chars:255}],
  ['read format string','read_document',{include_format:'false'}],
  ['missing required replacement','replace_text',{find:'CURRENT'}],
+ ['format size negative','format_text',{find:'CURRENT',size:-5}],
+ ['format size huge','format_text',{find:'CURRENT',size:1e9}],
+ ['format color name','format_text',{find:'CURRENT',color:'red'}],
+ ['paragraph typo argument','format_paragraphs',{from:1,indent_pt:10}],
+ ['read typo argument','read_document',{path2:'x'}],
 ];
 
 for(const format of ['hwpx','docx'])for(const modern of [false,true])test(`MCP ${format} ${modern?'modern':'legacy'}: 스키마 밖 입력은 기존 AI 사본·원본·파일 목록을 바꾸지 않는다`,async t=>{

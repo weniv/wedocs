@@ -242,6 +242,16 @@ test("DOCX AI: 그림 넣기·문단 모양·지우기", () => {
   assert.doesNotMatch(reloaded.text(), /둘째 문단/);
 });
 
+test("DOCX AI: 가운데 정렬 문단 뒤에 넣은 본문은 가운데 정렬을 물려받지 않는다", () => {
+  const doc = filled("# 제목\n\n첫 문단");
+  runCommand(doc, "format_paragraphs", { from: 2, align: "center" });
+  runCommand(doc, "insert_content", { after: 2, markdown: "새 본문" });
+  const xml = documentXml(doc.toBytes());
+  const at = xml.indexOf("새 본문");
+  const para = xml.slice(xml.lastIndexOf("<w:p>", at) === -1 ? xml.lastIndexOf("<w:p ", at) : xml.lastIndexOf("<w:p>", at), at);
+  assert.doesNotMatch(para, /w:jc w:val="center"/);
+});
+
 test("형식 목록: 확장자로 형식을 고르고, 새 DOCX 문서를 만든다", () => {
   assert.equal(formatOfName("a.DOCX").id, "docx");
   assert.equal(formatOfName("a.hwpx").id, "hwpx");

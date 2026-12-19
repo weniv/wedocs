@@ -164,6 +164,12 @@ const writeAtomic = async (filePath, bytes, options) => {
   try {
     options.signal?.throwIfAborted();
     assertCanonicalPath(filePath, expectedCanonicalPath);
+    // 읽기 전용 파일은 바꿔치기가 EPERM으로 거절돼 2초를 재시도한 뒤 엉뚱한 안내가 나갔다. 먼저 알아본다.
+    // Windows의 읽기 전용 속성만 본다. macOS·리눅스는 폴더 쓰기 권한이 있으면 0o444 파일도 교체되므로 전처럼 저장한다.
+    if (!options.exclusive && process.platform === "win32") {
+      const current = await fs.promises.stat(target).catch(() => null);
+      if (current?.isFile() && !(current.mode & 0o200)) throw Object.assign(new Error("읽기 전용 파일이에요."), { code: "READ_ONLY" });
+    }
     await fs.promises.writeFile(temp, bytes, { flag: "wx", flush: true });
     written = true;
     if (Object.hasOwn(options, "expectedRevision")) {

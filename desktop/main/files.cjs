@@ -48,9 +48,18 @@ const validateDocument = (bytes, format) => {
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw fileError(`${DOC_TYPES[format].label} 파일이 아니에요.`, "NOT_DOC");
   return toUint8(bytes);
 };
+/** PK 확인 뒤 zip 속에 문서 내용이 있는지도 본다 (확장자만 docx·hwpx인 zip, 깨진 zip) */
+let zipCheck = null;
+const checkedDocument = async (bytes, format) => {
+  const valid = validateDocument(bytes, format);
+  zipCheck ??= import(pathToFileURL(path.join(__dirname, "../common/zipCheck.js")).href);
+  const problem = (await zipCheck).documentZipProblem(valid, format, DOC_TYPES[format].label);
+  if (problem) throw fileError(problem, "NOT_DOC");
+  return valid;
+};
 const readDocumentFile = async (filePath) => {
   const format = documentFormat(filePath);
-  return validateDocument((await readFileWithRevision(filePath)).bytes, format);
+  return checkedDocument((await readFileWithRevision(filePath)).bytes, format);
 };
 
 let hwpEngine = null;
@@ -71,18 +80,29 @@ const readOpenableFile = async (filePath, { expectedCanonicalPath = canonicalPat
   const format = hwp ? null : documentFormat(filePath);
   const snapshot = await readFileWithRevision(filePath, { expectedCanonicalPath });
   const bytes = toUint8(snapshot.bytes);
-  if (!hwp && (format !== HWP.to || !isCompound(bytes))) return { filePath, bytes: validateDocument(bytes, format), revision: { ...snapshot.revision, canonicalPath: expectedCanonicalPath } };
+  if (!hwp && (format !== HWP.to || !isCompound(bytes))) return { filePath, bytes: await checkedDocument(bytes, format), revision: { ...snapshot.revision, canonicalPath: expectedCanonicalPath } };
   // 이름은 .hwp인데 속이 HWPX(zip)면 그대로 HWPX로 연다 (저장은 역시 새 파일로)
   const converted = bytes[0] === 0x50 && bytes[1] === 0x4b ? { bytes, losses: 0 } : await hwpToHwpx(bytes);
   return { sourcePath: filePath, name: path.basename(filePath), format: HWP.to, importedFrom: HWP.ext, losses: converted.losses, bytes: converted.bytes };
 };
 
+/** 파일 읽기·저장 때 나오는 시스템 오류 코드를 쉬운 말로 옮긴다. 모르는 코드는 undefined. */
+const describeFileCode = (code) => ({
+  ENOENT: "파일이나 폴더가 없어요. 이동하거나 지워졌는지 확인해 주세요.",
+  EIO: "저장 장치를 읽고 쓰지 못했어요. 장치나 네트워크 연결을 확인해 주세요.",
+  ENETUNREACH: "네트워크 드라이브에 닿지 못했어요. 연결을 확인해 주세요.",
+  UNKNOWN: "저장 장치를 읽고 쓰지 못했어요. 장치나 네트워크 연결을 확인해 주세요.",
+  ENAMETOOLONG: "파일 이름이나 폴더 경로가 너무 길어요. 더 짧은 이름으로 저장해 주세요.",
+  EROFS: "쓸 수 없는 저장 장치예요. 다른 곳에 저장해 주세요.",
+}[code]);
+
 const describeSaveError = (error) => {
+  if (error.code === "READ_ONLY") return "읽기 전용 파일이에요. 파일 속성에서 읽기 전용을 풀거나 다른 이름으로 저장해 주세요.";
   if (error.code === "EEXIST") return "이미 있는 파일이에요. 다른 이름으로 저장해 주세요.";
-  if (error.code === "EBUSY" || error.code === "EPERM") return "다른 프로그램(한글·Word 등)이 파일을 열고 있어서 저장하지 못했어요. 그 프로그램에서 닫은 뒤 다시 저장해 주세요.";
+  if (error.code === "EBUSY" || error.code === "EPERM") return "다른 프로그램(한글·Word 등)이 파일을 열고 있거나 읽기 전용 파일이라 저장하지 못했어요. 프로그램을 닫거나 파일 속성을 확인한 뒤 다시 저장해 주세요.";
   if (error.code === "EACCES") return "이 폴더에 저장할 권한이 없어요.";
   if (error.code === "ENOSPC") return "디스크 공간이 모자라요.";
-  return error.message || String(error);
+  return describeFileCode(error.code) || error.message || String(error);
 };
 
-module.exports = { DOC_TYPES, DOC_EXTENSIONS, HWP, describeSaveError, formatOfPath, isDocPath, isHwpPath, isOldDocPath, isOpenablePath, readDocumentFile, readOpenableFile, writeFileSafely };
+module.exports = { DOC_TYPES, DOC_EXTENSIONS, HWP, describeFileCode, describeSaveError, formatOfPath, isDocPath, isHwpPath, isOldDocPath, isOpenablePath, readDocumentFile, readOpenableFile, writeFileSafely };
