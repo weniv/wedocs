@@ -239,13 +239,17 @@ test("파일 저장: 읽기 전용 파일은 재시도 없이 바로 읽기 전�
   t.after(() => { fs.chmodSync(file, 0o666); fs.rmSync(root, { recursive: true, force: true }); });
   fs.writeFileSync(file, "원본");
   fs.chmodSync(file, 0o444);
-  const started = Date.now();
-  const error = await writeFileSafely(file, Buffer.from("수정")).then(() => null, (e) => e);
-  assert.equal(error?.code, "READ_ONLY");
-  assert.ok(Date.now() - started < 1000, "2초 재시도 없이 바로 실패한다");
-  assert.match(describeSaveError(error), /^읽기 전용 파일이에요/);
-  assert.equal(fs.readFileSync(file, "utf8"), "원본");
-  assert.deepEqual(fs.readdirSync(root), ["문서.hwpx"], "임시 파일이 남지 않는다");
+  // 읽기 전용 미리 막기는 Windows 전용이다(macOS·Linux는 폴더에 쓸 수 있으면 원본 자리 교체가 되는 1.7.3 동작 그대로).
+  if (process.platform === "win32") {
+    const started = Date.now();
+    const error = await writeFileSafely(file, Buffer.from("수정")).then(() => null, (e) => e);
+    assert.equal(error?.code, "READ_ONLY");
+    assert.ok(Date.now() - started < 1000, "2초 재시도 없이 바로 실패한다");
+    assert.match(describeSaveError(error), /^읽기 전용 파일이에요/);
+    assert.equal(fs.readFileSync(file, "utf8"), "원본");
+    assert.deepEqual(fs.readdirSync(root), ["문서.hwpx"], "임시 파일이 남지 않는다");
+  }
+  assert.match(describeSaveError({ code: "READ_ONLY" }), /^읽기 전용 파일이에요/);
   for (const code of ["ENOENT", "EIO", "ENETUNREACH", "UNKNOWN", "ENAMETOOLONG", "EROFS"]) assert.match(describeSaveError({ code, message: "EIO: raw" }), /요\.$/, code);
   assert.equal(describeFileCode("EXYZ"), undefined);
 });
