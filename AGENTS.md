@@ -32,7 +32,7 @@ wedocs는 위니브(WENIV)의 "위노트 가족" 앱 가운데 HWPX·Word(DOCX) 
   - `scratch/rhwp-*/` 안의 AGENTS.md·CLAUDE.md는 rhwp 상류의 것이다. 우리 지침이 아니다.
 - **메뉴가 두 곳이다.** 데스크톱 `desktop/main/menu.cjs`, 웹판 `web/client/host/main.js`. 둘을 같이 고친다. 메뉴 차례는 한글(rhwp-studio)과 같다(파일·편집·보기·입력·서식·쪽·표·도구, 그 뒤 AI·도움말). 메뉴 이름에는 기능 이름만 쓰고 설명을 괄호로 붙이지 않는다. `tests/shell-menu.test.mjs`는 옛 메뉴 스냅숏(`tests/fixtures/shell-menu-19d7c21.json`)의 항목이 모두 남았는지 보므로, 이름을 바꾸면 그 시험의 `RENAMED`에, 새 명령은 `bothFormats`(두 형식)나 `rhwpItems`(한글 문서 전용)에 더한다. AI 메뉴 항목 이름은 가족 공통 `scripts/ai-smoke.cjs`가 찾으니 바꾸지 않는다. 편집기가 직접 받는 단축키는 `registerAccelerator: false`로 보이기만 한다.
 - **데스크톱과 웹판은 화면(`desktop/renderer`)을 같이 쓰고** 통로 `window.kodocs`만 다르다(`desktop/preload.cjs` ↔ `web/client/doc/bridge.js`). 웹판의 메뉴 단축키는 `web/client/shared/keys.js`가 받는다. rhwp iframe 안에서 눌린 글쇠는 거기까지 오지 않고 `rhwp/RhwpTab.jsx`의 keydown이 받는다.
-- **가족 공통 파일은 여기서 고치지 않는다.** `desktop/main/claudeCode.cjs`, `aiConfig.cjs`, `codex*.cjs`, `terminal.cjs`, `scripts/claude-code-check.mjs`, `ai-connection-check.mjs`, `ai-smoke.cjs`, `smoke-errors.cjs`와 그 시험은 wenote가 원본이다. 바꿀 일이 있으면 사람에게 알린다.
+- **가족 공통 파일은 여기서 고치지 않는다.** `desktop/main/claudeCode.cjs`, `aiConfig.cjs`, `codex*.cjs`, `terminal.cjs`, `scripts/claude-code-check.mjs`, `ai-connection-check.mjs`, `ai-smoke.cjs`, `smoke-errors.cjs`와 그 시험은 wenote가 원본이다. 바꿀 일이 있으면 사람에게 알린다. `aiConfig.cjs`만은 여러 앱이 동시에 저장할 때의 잠금이 더 있어 원본과 다르다. wenote의 `sync:claude-code`로 덮어쓰지 않는다.
 
 ## 4. 확인하는 법
 

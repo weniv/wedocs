@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// Windows unpacked 출력도 같은 CLI 등록 경로로 검사한다. 실제 사용자 설정 대신
+// Windows unpacked 출력도 같은 CLI 등록 경로로 검사한다 (--package=release/win-unpacked). 실제 사용자 설정 대신
 // 아래 임시 CODEX_HOME/CLAUDE_CONFIG_DIR만 사용한다.
 const packageOption = process.argv.slice(2).find((arg) => arg.startsWith("--package="))?.slice("--package=".length);
 const packageDir = packageOption && path.resolve(packageOption);
@@ -33,7 +33,7 @@ fs.mkdirSync(userData);
 fs.mkdirSync(docs);
 fs.writeFileSync(path.join(userData, "settings.json"), JSON.stringify({ aiFolders: [docs] }));
 const entry = serverEntry({
-  execPath: packageDir ? path.join(packageDir, "wedocs.exe") : process.execPath,
+  execPath: packageDir ? path.join(packageDir, `${claude.APP_NAME}.exe`) : process.execPath,
   serverPath: packageDir ? path.join(packageDir, "resources/app.asar.unpacked/desktop/mcp/server.cjs") : path.join(root, "desktop/mcp/server.cjs"),
   userDataDir: userData,
 });
@@ -48,9 +48,21 @@ const failPending = (error) => {
 try {
   if (claudeExe) {
     await claude.connect(claudeExe, entry);
-    const description = await claude.getServer(claudeExe);
+    // Claude Code는 신뢰한 폴더에서만 서버를 띄워 본다. 임시 설정에서 문서 폴더 하나만 신뢰한 것으로 두고 두 경우를 모두 본다.
+    const getIn = (cwd) => claude.getServer(claudeExe, (file, args) => new Promise((resolve) => execFile(file, args, { cwd, windowsHide: true, timeout: 45000 }, (error, stdout, stderr) =>
+      resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr, timedOut: !!error?.killed }))));
+    const settingsFile = path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json");
+    const settings = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    const trusted = fs.realpathSync.native(docs).replaceAll("\\", "/");
+    settings.projects = { ...settings.projects, [trusted]: { ...settings.projects?.[trusted], hasTrustDialogAccepted: true } };
+    fs.writeFileSync(settingsFile, JSON.stringify(settings));
+    const description = await getIn(docs);
+    assert.match(String(description), /^\s*Status:.*\bConnected\s*$/m, `Claude Code MCP health: ${description}`);
     assert.ok(claude.isHealthy(description), "Claude Code MCP health");
     assert.ok(claude.pointsTo(description, entry), "Claude Code command, arguments, environment");
+    const elsewhere = await getIn(userData);
+    assert.ok(claude.isHealthy(elsewhere), `Claude Code status in an untrusted folder: ${elsewhere}`);
+    assert.ok(claude.pointsTo(elsewhere, entry), "Claude Code entry in an untrusted folder");
     console.log(`PASS Claude Code: ${claude.SERVER_NAME} registered and connected`);
   }
   if (codexExe) {
