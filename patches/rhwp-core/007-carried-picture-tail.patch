@@ -1,0 +1,146 @@
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index e492fc2..910007a 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -61,6 +61,7 @@ mod stored_zero_origin;
+ mod straddle_continuation;
+ mod tac_host_end;
+ pub(crate) use stored_zero_origin::SavedZeroOriginWitness;
++mod carried_picture_tail;
+ pub(super) mod unit_diagnostics;
+ mod wrapper_cell_viewport;
+ pub(super) use stored_nested_host_flow::StoredNestedHostFlow;
+@@ -16553,6 +16554,12 @@ content_cell_y + pad_top + match cell.vertical_align {
+         }
+         let issue2424_started = issue2424_profile_enabled().then(std::time::Instant::now);
+         let mut units = self.cell_units_uncached(cell, table, styles);
++        carried_picture_tail::close_at_picture(
++            &mut units,
++            cell,
++            self.page_reference_rects().0.height,
++            self.dpi,
++        );
+         // 앞 글자가 이미 차지한 원점에서 이월된 독립 빈 줄은 원래 프레임의
+         // 끝을 소유하지만 다음 저장 프레임을 열지는 않는다. 같은 셀에서 이후
+         // 조각이 실제 저장 시작과 만나는 컷은 원래의 재시작을 다시 사용한다.
+diff --git a/src/renderer/layout/table_layout/carried_picture_tail.rs b/src/renderer/layout/table_layout/carried_picture_tail.rs
+new file mode 100644
+index 0000000..f96a45e
+--- /dev/null
++++ b/src/renderer/layout/table_layout/carried_picture_tail.rs
+@@ -0,0 +1,115 @@
++//! [wedocs] 칸 끝의 자리차지 그림이 다음 쪽으로 넘어간 저장 형상.
++//!
++//! 한글은 그림이 쪽에 들어가지 않으면 그림만 다음 쪽 맨 위로 보내고, 그림을 매단 줄과 그 뒤의 빈
++//! 줄은 들어가는 만큼 앞쪽에 남긴다. 저장 줄 자리도 그림 높이를 담지 않는다. 뒤의 빈 줄을 그림 아래에 또 세면
++//! 다음 쪽의 표 조각이 그만큼 커져 뒤 내용이 한 쪽 밀린다.
++
++use super::CellUnit;
++use crate::model::control::Control;
++use crate::model::paragraph::{LineSeg, Paragraph};
++use crate::model::shape::{TextWrap, VertRelTo};
++use crate::model::table::Cell;
++use crate::renderer::hwpunit_to_px;
++
++/// 그림 유닛은 그림 높이만, 그 뒤 빈 줄 유닛은 0 을 차지하게 한다.
++pub(super) fn close_at_picture(units: &mut [CellUnit], cell: &Cell, body_height: f64, dpi: f64) {
++    let Some(picture_unit) = units
++        .iter()
++        .rposition(|unit| unit.top_and_bottom_flow && unit.non_inline_control_range.is_some())
++    else {
++        return;
++    };
++    let host = units[picture_unit].para_idx;
++    let tail = &units[picture_unit + 1..];
++    // 매단 줄이 그림 앞에 있고, 뒤에는 빈 문단만 남아 있다.
++    if tail.is_empty()
++        || !picture_unit
++            .checked_sub(1)
++            .is_some_and(|line| units[line].para_idx == host)
++        || tail.iter().any(|unit| unit.para_idx <= host)
++        || !cell.paragraphs[host + 1..].iter().all(is_plain_empty)
++    {
++        return;
++    }
++    let Some(height) = carried_picture_height(&cell.paragraphs, host, body_height, dpi) else {
++        return;
++    };
++    units[picture_unit].height = height;
++    // 앞쪽에 들어가지 못한 빈 줄은 한글이 그림 아래로 되감아 적는다. 그 줄부터는 이 조각이 센다.
++    let restart = (host + 1..cell.paragraphs.len())
++        .find(|&index| {
++            let top = |index: usize| cell.paragraphs[index].line_segs[0].vertical_pos;
++            top(index) < top(index - 1)
++        })
++        .unwrap_or(cell.paragraphs.len());
++    for unit in &mut units[picture_unit + 1..] {
++        if unit.para_idx < restart {
++            unit.height = 0.0;
++            unit.following_line_advance = 0.0;
++        } else if unit.para_idx == restart {
++            // 되감긴 줄은 그림 바로 아래에서 시작한다. 문단 위 간격은 두지 않는다.
++            let line = &cell.paragraphs[restart].line_segs[0];
++            let gap = if restart + 1 < cell.paragraphs.len() {
++                line.line_spacing
++            } else {
++                0
++            };
++            unit.height = hwpunit_to_px(line.line_height + gap, dpi);
++        }
++    }
++}
++
++fn is_plain_empty(para: &Paragraph) -> bool {
++    para.controls.is_empty() && para.text.trim().is_empty() && stored_line(para).is_some()
++}
++
++/// 저장된 한 줄짜리 문단의 그 줄.
++fn stored_line(para: &Paragraph) -> Option<&LineSeg> {
++    match para.line_segs.as_slice() {
++        [line]
++            if line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
++                && !para.stored_text_partition_is_dirty()
++                && !para.cell_format_vpos_dirty =>
++        {
++            Some(line)
++        }
++        _ => None,
++    }
++}
++
++/// 저장 줄 자리로 보아 그림이 매단 줄의 쪽에 들어가지 않았으면 그 그림의 높이(px).
++fn carried_picture_height(
++    paragraphs: &[Paragraph],
++    host: usize,
++    body_height: f64,
++    dpi: f64,
++) -> Option<f64> {
++    let owner = &paragraphs[host];
++    let [Control::Picture(picture)] = owner.controls.as_slice() else {
++        return None;
++    };
++    let common = &picture.common;
++    if !owner.text.trim().is_empty()
++        || common.treat_as_char
++        || !common.flow_with_text
++        || common.text_wrap != TextWrap::TopAndBottom
++        || common.vert_rel_to != VertRelTo::Para
++        || common.vertical_offset != 0
++        || picture.caption.is_some()
++        || body_height <= 0.0
++    {
++        return None;
++    }
++    let line = stored_line(owner)?;
++    let next = stored_line(paragraphs.get(host + 1)?)?;
++    let picture_height = i32::try_from(common.height).ok()?;
++    let line_end = line.vertical_pos.checked_add(line.line_height)?;
++    let band = picture_height + i32::from(common.margin.top) + i32::from(common.margin.bottom);
++    // 다음 줄이 매단 줄 바로 뒤에 이어지거나, 새 쪽의 그림 바로 아래로 되감긴다.
++    let continues = (next.vertical_pos >= line_end
++        && next.vertical_pos < line.vertical_pos.checked_add(picture_height)?)
++        || (next.vertical_pos == band && next.vertical_pos < line.vertical_pos);
++    let overflows =
++        hwpunit_to_px(line.vertical_pos.checked_add(picture_height)?, dpi) > body_height;
++    (continues && overflows).then(|| hwpunit_to_px(band, dpi))
++}

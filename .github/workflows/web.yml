@@ -24,7 +24,13 @@ concurrency:
   group: web-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # 한 줄로 이어 돌리면 20분을 넘어 마지막 검사가 끊긴다(1.8.0). 서로 기대지 않는 검사를 둘로 나눠 함께 돌린다.
   browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rhwp, web]
+    name: browsers (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -37,18 +43,29 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       - run: npm audit --omit=dev --audit-level=high
+        if: matrix.part == 'web'
       - run: npm test
+        if: matrix.part == 'web'
       - run: npm run web:build
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run rhwp:table
+        if: matrix.part == 'rhwp'
       - run: npm run rhwp:editing
+        if: matrix.part == 'rhwp'
       - run: npm run rhwp:clipboard
+        if: matrix.part == 'rhwp'
         timeout-minutes: 10
       - run: npm run rhwp:paste-context
+        if: matrix.part == 'rhwp'
         timeout-minutes: 10
       - run: npm run web:composition
+        if: matrix.part == 'rhwp'
         timeout-minutes: 10
       - run: npm run web:smoke
+        if: matrix.part == 'web'
       - run: npm run print:smoke
+        if: matrix.part == 'web'
       - run: npm run web:check
+        if: matrix.part == 'web'
       - run: node scripts/web-privacy.mjs
+        if: matrix.part == 'web'

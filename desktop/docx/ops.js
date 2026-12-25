@@ -14,6 +14,7 @@ import { findTextRanges, sliceTextContext } from "../common/textSearch.js";
 import { markdownInline, markdownToBlocks } from "../common/markdown.js";
 import { imageInfo } from "../common/image.js";
 import { PPR_ORDER, TCPR_ORDER, TWIP, borderAttrs, parseBorder, parseTableBorders, placeChild, setChild } from "./styles.js";
+import { sectionPage } from "./running.js";
 import { makePicture } from "./picture.js";
 import { patchDrawing, pictureInfo } from "./pictureXml.js";
 import { checkPictureArgs, collectWithTrail, pictureNumber, planZOrder } from "../common/pictures.js";
@@ -127,23 +128,7 @@ const stripIds = (node) => {
 // ── 용지 ──────────────────────────────────────────────────────────────
 
 /** 첫 구역의 용지 크기·여백 (HWPUNIT). 머리말·꼬리말 거리는 본문 여백에 들어 있어 따로 더하지 않는다 */
-export const pageOf = (doc) => {
-  const sectPr = findFirst(doc.body, "w:sectPr");
-  const size = child(sectPr, "w:pgSz");
-  const margin = child(sectPr, "w:pgMar");
-  const n = (value, fallback) => (Number.isFinite(Number(value)) ? Math.abs(Number(value)) : fallback);
-  return {
-    width: n(size?.attrs["w:w"], 11906) * TWIP,
-    height: n(size?.attrs["w:h"], 16838) * TWIP,
-    left: n(margin?.attrs["w:left"] ?? margin?.attrs["w:start"], 1440) * TWIP,
-    right: n(margin?.attrs["w:right"] ?? margin?.attrs["w:end"], 1440) * TWIP,
-    top: n(margin?.attrs["w:top"], 1440) * TWIP,
-    bottom: n(margin?.attrs["w:bottom"], 1440) * TWIP,
-    header: 0,
-    footer: 0,
-    gutter: n(margin?.attrs["w:gutter"], 0) * TWIP,
-  };
-};
+export const pageOf = (doc) => sectionPage(findFirst(doc.body, "w:sectPr"));
 export const bodyWidth = (page) => page.width - page.left - page.right - page.gutter;
 
 // ── 글 모양 고르기 ─────────────────────────────────────────────────────

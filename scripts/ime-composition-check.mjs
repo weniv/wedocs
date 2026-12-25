@@ -343,6 +343,8 @@ async function checkDocument({ context, origin, temp, format, command, calibrati
     }
     await compose(cdp, "ㄱ");
     await compose(cdp, "가");
+    // 수정 표시는 엔진이 알린 뒤 0.1초쯤 늦게 온다. 부탁을 거절해도 아무것도 바뀌지 않았는지 보려면 그 뒤부터 견준다.
+    if (format === "hwpx") await frame.waitForFunction(() => window.__kodocsEditor.dirty, null, { timeout: 3000 });
     row.before = await documentState(frame);
     row.beforeEvents = await audit(input);
     assert.equal(row.beforeEvents.active, true, "The request must occur during preedit.");

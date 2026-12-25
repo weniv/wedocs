@@ -165,7 +165,9 @@ test("표 칸 글은 마크다운으로 바꾸지 않는다", () => {
   assert.equal(cellText(tableGrid(listTables(doc)[0].tbl).rows[1].cells[2].tc), "규격 10*20*30 ~~할인~~");
 });
 
-test("글자·문단 모양: 범위를 벗어난 크기·색·간격은 고치기 전에 거절하고 문서를 바꾸지 않는다", async () => {
+test("글자·문단 모양: 범위를 벗어난 크기·색·간격은 고치기 전에 거절하고 문서를 바꾸지 않는다", async (t) => {
+  // 저장 파일에 적히는 수정 시각(초)이 두 저장 사이에 바뀌지 않게 한다
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { sampleDocument: sample } = await import("./helpers.mjs");
   const { FORMATS } = await import("../desktop/formats.js");
   const docx = FORMATS.docx.createBlank();

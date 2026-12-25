@@ -23,6 +23,9 @@ const npm = (args, cwd) => {
   if (!npmCli) throw new Error("npm run rhwp:build로 실행해 주세요.");
   return run(process.execPath, [npmCli, ...args], cwd);
 };
+// studio가 빌드할 때 읽는 것만 꺼낸다. 표본 문서까지 받으면 수백 MB가 된다.
+const PARTS = ["rhwp-studio", "rhwp-shared", "npm/editor", "vendor/npm", "assets/fonts", "src/renderer/square_gradient.sksl", "LICENSE", "THIRD_PARTY_LICENSES.md"];
+const SDK_FILES = ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "password-save-contract.js", "index.d.ts"];
 const patchDir = path.join(root, "patches/rhwp-studio");
 const patchFiles = fs.readdirSync(patchDir).filter((name) => name.endsWith(".patch")).sort();
 const patchHashes = Object.fromEntries(patchFiles.map((name) => [name, createHash("sha256").update(fs.readFileSync(path.join(patchDir, name))).digest("hex")]));
@@ -38,7 +41,8 @@ if (!fs.existsSync(path.join(source, "rhwp-studio/package.json"))) {
   let available = false;
   try { available = execFileSync("git", ["rev-parse", "--verify", `${version.commit}^{commit}`], { cwd: local, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === version.commit; } catch { /* 새 환경이면 받는다 */ }
   if (available) {
-    const archive = execFileSync("git", ["archive", "--format=zip", version.commit, "rhwp-studio", "npm/editor", "LICENSE", "assets/fonts", "THIRD_PARTY_LICENSES.md"], { cwd: local, maxBuffer: 128 * 1024 * 1024 });
+    // 일부만 받은(partial) clone에서 git archive는 쓰지 않을 표본 문서 수 GB까지 먼저 받으려 한다.
+    const archive = execFileSync("git", ["archive", "--format=zip", version.commit, ...PARTS], { cwd: local, maxBuffer: 128 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } });
     for (const [name, bytes] of Object.entries(unzipSync(archive))) {
       if (name.endsWith("/") || name === "rhwp-studio/public/fonts") continue;
       const file = path.join(source, name);
@@ -53,7 +57,7 @@ if (!fs.existsSync(path.join(source, "rhwp-studio/package.json"))) {
     run("git", ["config", "core.autocrlf", "false"], source);
     run("git", ["config", "core.longpaths", "true"], source);
     run("git", ["remote", "add", "origin", version.repository], source);
-    run("git", ["sparse-checkout", "set", "--no-cone", "/rhwp-studio/", "/npm/editor/", "/assets/fonts/", "/LICENSE", "/THIRD_PARTY_LICENSES.md"], source);
+    run("git", ["sparse-checkout", "set", "--no-cone", ...PARTS.map((name) => `/${name}`)], source);
     run("git", ["fetch", "--filter=blob:none", "--depth=1", "origin", version.commit], source);
     run("git", ["checkout", "--detach", "FETCH_HEAD"], source);
   }
@@ -89,11 +93,15 @@ if (process.argv.includes("--prepare-only")) {
 }
 run(process.execPath, [path.join(studio, "node_modules/typescript/bin/tsc"), "--noEmit"], studio);
 run(process.execPath, [path.join(studio, "node_modules/vite/bin/vite.js"), "build", "--base=./"], studio, {
-  env: { ...process.env, RHWP_WITHOUT_HWPCTRL: "1", RHWP_DISABLE_EXTERNAL_WEBFONTS: "1" },
+  // 앱 안에는 LLM을 두지 않고 문서를 밖으로 보내지 않는다: rhwp의 AI 도우미(제공자 SDK 포함)를 통째로 뺀다.
+  env: { ...process.env, RHWP_WITHOUT_HWPCTRL: "1", RHWP_WITHOUT_AI: "1", RHWP_DISABLE_EXTERNAL_WEBFONTS: "1" },
 });
 if (fs.existsSync(path.join(studio, "dist/sw.js")) || !fs.existsSync(path.join(source, "npm/editor/origin.js"))) {
   throw new Error("studio 패치가 적용되지 않았어요. 결과물은 바꾸지 않았어요.");
 }
+const leaked = fs.readdirSync(path.join(studio, "dist"), { recursive: true }).filter((name) => /\.js$/.test(name))
+  .filter((name) => /api\.(?:anthropic|openai)\.com|generativelanguage\.googleapis/.test(fs.readFileSync(path.join(studio, "dist", name), "utf8")));
+if (leaked.length) throw new Error(`AI 제공자 코드가 결과물에 남았어요: ${leaked.join(", ")}`);
 verifyPreparedSource(prepared, provenance, inspectSource);
 
 const out = path.join(root, "desktop/rhwp-studio");
@@ -116,8 +124,7 @@ try {
     fs.writeFileSync(file, lf(fs.readFileSync(file, "utf8")));
   }
   fs.mkdirSync(stagedSdk, { recursive: true });
-  const sdkFiles = ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "index.d.ts"];
-  for (const name of sdkFiles) fs.writeFileSync(path.join(stagedSdk, name), lf(fs.readFileSync(path.join(source, "npm/editor", name), "utf8")));
+  for (const name of SDK_FILES) fs.writeFileSync(path.join(stagedSdk, name), lf(fs.readFileSync(path.join(source, "npm/editor", name), "utf8")));
   fs.writeFileSync(path.join(stagedSdk, "LICENSE"), lf(fs.readFileSync(path.join(source, "LICENSE"), "utf8")));
 
   // 묶인 npm 모듈의 고지는 함께 싣는다. CI에는 빌드 작업 폴더가 필요 없다.
@@ -135,7 +142,7 @@ try {
   for (const file of fs.readdirSync(stagedOut, { recursive: true }).filter((file) => fs.statSync(path.join(stagedOut, file)).isFile()).sort()) {
     hashes[file.replaceAll("\\", "/")] = createHash("sha256").update(fs.readFileSync(path.join(stagedOut, file))).digest("hex");
   }
-  const sdkHashes = Object.fromEntries([...sdkFiles, "LICENSE"].map((name) => [name, createHash("sha256").update(fs.readFileSync(path.join(stagedSdk, name))).digest("hex")]));
+  const sdkHashes = Object.fromEntries([...SDK_FILES, "LICENSE"].map((name) => [name, createHash("sha256").update(fs.readFileSync(path.join(stagedSdk, name))).digest("hex")]));
   fs.writeFileSync(path.join(stagedOut, "build.json"), JSON.stringify({ ...version, core: coreBuild, patches: patchHashes, sdkHashes, hashes }, null, 2) + "\n");
   verifyPreparedSource(prepared, provenance, inspectSource);
   verifyRhwpStudio(stagedOut, { coreDir, sdkDir: stagedSdk });

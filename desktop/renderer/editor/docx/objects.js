@@ -2,12 +2,15 @@
 // 그림 화면 모양(.hwp-pic, is-floating …)은 HWPX 그림과 같은 CSS를 쓴다.
 import { DOMSerializer, Fragment } from "prosemirror-model";
 import { child } from "../../../common/xml.js";
+import { pageOf } from "../../../docx/ops.js";
 import { cssColor } from "../styles.js";
 import { schema } from "../schema.js";
 import { createStore } from "../store.js";
 import { docxBlocks } from "./convert.js";
 
 const EMU_TO_PX = 96 / 914400;
+const textOf = (el) => (el?.children || []).filter((item) => typeof item === "string").join("");
+const emu = (value) => (Number(value) || 0) * EMU_TO_PX;
 
 const findIn = (node, name) => {
   if (!node || typeof node === "string" || !node.name) return null;
@@ -19,8 +22,31 @@ const findIn = (node, name) => {
   return null;
 };
 
-/** 그림·도형 자리 (wp:inline은 글자처럼, wp:anchor는 뜨거나 글 위아래로) */
-const placeDrawing = (wrap, holder) => {
+/**
+ * 글이 옆을 감싸는 그림(정사각형·빽빽하게): 가까운 쪽 가장자리에 붙인 float로 그린다. 글은 그림의 폭과 양옆 거리만큼 비켜 가고,
+ * 그림보다 위(문단에서 내려온 거리)에 있는 줄은 온전한 폭을 쓴다. Word는 가운데 놓인 그림의 양쪽에 글을 두지만 여기서는 넓은 한쪽에만 둔다.
+ */
+const placeWrapped = (wrap, holder, horizontal, vertical, align, page) => {
+  const offsetOf = (position) => (Number(textOf(child(position, "wp:posOffset"))) || 0) * EMU_TO_PX;
+  const width = emu(child(holder, "wp:extent")?.attrs.cx), room = page ? ((page.width - page.left - page.right - page.gutter) / 7200) * 96 : 0;
+  const fromPage = horizontal?.attrs.relativeFrom === "page", inset = page ? ((page.left + page.gutter) / 7200) * 96 : 0;
+  const x = Math.max(0, align === "center" ? (room - width) / 2 : offsetOf(horizontal) - (fromPage ? inset : 0));
+  const right = ["right", "outside"].includes(align) || (!["left", "inside"].includes(align) && x > room - x - width);
+  const y = ["paragraph", "line", undefined].includes(vertical?.attrs.relativeFrom) ? Math.max(0, offsetOf(vertical)) : 0;
+  const gap = (name) => emu(holder.attrs[name]);
+  wrap.classList.add("is-wrapped");
+  Object.assign(wrap.style, {
+    float: right ? "right" : "left",
+    width: `${width}px`,
+    margin: `${y}px ${right ? 0 : gap("distR")}px ${gap("distB")}px ${right ? gap("distL") : 0}px`,
+    [right ? "marginRight" : "marginLeft"]: right ? (align ? "0" : `max(0px, calc(100% - ${x + width}px))`) : `${x}px`,
+  });
+  // 그림보다 위의 줄은 온전한 폭을 쓴다. 브라우저는 줄의 윗변만 보고 자리를 정하므로, 그림에 걸치는 줄이 비켜 가도록 한 줄 위부터 잡는다
+  if (y > 0) wrap.style.shapeOutside = `inset(max(0px, calc(${y - gap("distT") + 1}px - 1lh)) 0 0 0)`;
+};
+
+/** 그림·도형 자리 (wp:inline은 글자처럼, wp:anchor는 뜨거나 글 옆·위아래로). page: 용지 */
+const placeDrawing = (wrap, holder, page) => {
   if (holder?.name === "wp:anchor") {
     const behind = holder.attrs.behindDoc === "1";
     const floating = !!child(holder, "wp:wrapNone");
@@ -41,15 +67,15 @@ const placeDrawing = (wrap, holder) => {
         wrap.style.transform = "translateX(-50%)";
       } else if (align === "right") wrap.style.right = "0";
       else wrap.style.left = `${x * EMU_TO_PX}px`;
-    } else {
+    } else if (child(holder, "wp:wrapSquare") || child(holder, "wp:wrapTight") || child(holder, "wp:wrapThrough")) placeWrapped(wrap, holder, horizontal, vertical, align, page);
+    else {
       wrap.classList.add("is-block");
-      if (child(holder, "wp:wrapSquare") || child(holder, "wp:wrapTight") || child(holder, "wp:wrapThrough")) wrap.classList.add("is-square");
       wrap.dataset.align = align || "left";
     }
   }
 };
 
-const pictureDom = (el, images) => {
+const pictureDom = (el, images, doc) => {
   const holder = child(el, "wp:inline") || child(el, "wp:anchor");
   const extent = child(holder, "wp:extent");
   const width = Number(extent?.attrs.cx) || 0;
@@ -57,7 +83,7 @@ const pictureDom = (el, images) => {
   const blip = findIn(el, "a:blip");
   const wrap = document.createElement("span");
   wrap.className = "hwp-pic";
-  placeDrawing(wrap, holder);
+  placeDrawing(wrap, holder, doc && pageOf(doc));
   const url = blip ? images.url(blip.attrs["r:embed"]) : null;
   if (url) {
     const image = document.createElement("img");
@@ -84,8 +110,6 @@ const span = (className, text = "", title = "") => {
 
 // ── 도형·글상자 (DrawingML wps·wpg, VML) ───────────────────────────────
 const SVG = "http://www.w3.org/2000/svg";
-const textOf = (el) => (el?.children || []).filter((item) => typeof item === "string").join("");
-const emu = (value) => (Number(value) || 0) * EMU_TO_PX;
 
 /** a:solidFill 등의 색 (테마 색은 모른다: null) */
 const drawingColor = (fill) => {
@@ -284,7 +308,7 @@ const shapeDom = (el, images, doc) => {
   if (!wsp && !group) return null;
   const wrap = document.createElement("span");
   wrap.className = "hwp-pic hwp-shape-wrap";
-  placeDrawing(wrap, holder);
+  placeDrawing(wrap, holder, doc && pageOf(doc));
   const box = document.createElement("span");
   box.className = "hwp-shape";
   Object.assign(box.style, { width: `${width}px`, height: `${height}px` });
@@ -298,7 +322,7 @@ const shapeDom = (el, images, doc) => {
 export const renderObject = (kind, el, images, node, doc) => {
   switch (kind) {
     case "pic":
-      return pictureDom(el, images);
+      return pictureDom(el, images, doc);
     case "shape":
       try {
         return shapeDom(el, images, doc);

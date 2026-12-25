@@ -15,7 +15,7 @@ HWPX를 이전 편집기로 확인하려면 **도구 → 한글 문서 편집기
 
 ## 할 수 있는 일
 
-**인쇄·PDF**: 파일 → 인쇄(Ctrl+P) 또는 PDF로 내보내기를 누르면 쪽별 미리보기가 열립니다. 쪽 이동·확대로 확인하고, 출력할 쪽을 `1-3, 5`처럼 입력하거나 비워 전체를 출력합니다. 편집 화면의 쪽 나눔·용지 크기·여백을 그대로 쓰며, 웹판은 브라우저 인쇄 창에서 **PDF로 저장**을 고릅니다.
+**인쇄·PDF**: 파일 → 인쇄(Ctrl+P) 또는 PDF로 내보내기를 누르면 쪽별 미리보기가 열립니다. 쪽 이동·확대로 확인하고, 출력할 쪽을 `1-3, 5`처럼 입력하거나 비워 전체를 출력합니다. 편집 화면의 쪽 나눔·용지 크기·여백을 그대로 쓰며, 웹판은 브라우저 인쇄 창에서 **PDF로 저장**을 고릅니다. 한글 문서는 쪽 크기만 먼저 받고 보거나 출력할 쪽만 그리므로 100쪽이 넘어도 바로 뜹니다. 출력 준비는 진행 쪽수를 보이며 취소할 수 있고, 그사이 AI가 문서를 고치면 새 내용으로 다시 만듭니다.
 
 | 구분 | 기능 |
 | --- | --- |
@@ -103,7 +103,7 @@ HWPX는 국가표준 KS X 6101(OWPML)을 따르는 zip 묶음입니다(`mimetype
 HWP 5.0은 복합 문서(CFB) 안에 압축한 이진 레코드를 담은 형식입니다. 직접 풀지 않고 오픈소스 [rhwp](https://github.com/edwardkim/rhwp)(`@rhwp/core`, MIT, Rust+WebAssembly)로 HWPX를 만든 뒤 HWPX 엔진으로 엽니다(`desktop/hwp`). 그래서 화면·편집기·AI 도구는 HWPX와 똑같습니다.
 
 - **읽기만**: `formats.js`의 `IMPORTS`가 `.hwp`를 "HWPX로 바꿔 여는 형식"으로 둡니다. 바꾼 탭은 파일 경로 없이(원본 자리는 `sourcePath`) 열려서, 저장하면 새 HWPX 이름을 묻고 원본 옆 `같은 이름.hwpx`를 권합니다. 저장한 뒤로는 평범한 HWPX 탭입니다.
-- **곳마다 엔진을 따로 띄운다**: 데스크톱은 메인 프로세스가 `hwp/node.js`로 바꿔 화면에 HWPX 바이트를 넘기고, MCP 서버도 같은 파일을 씁니다. 웹판은 `web/client/shared/hwp.js`가 처음 HWP를 열 때만 WASM(약 12MB, 같은 출처)을 받아 브라우저 안에서 바꿉니다(문서는 서버로 가지 않음, CSP에 `'wasm-unsafe-eval'`).
+- **곳마다 엔진을 따로 띄운다**: 데스크톱은 메인 프로세스가 `hwp/node.js`로 바꿔 화면에 HWPX 바이트를 넘기고, MCP 서버도 같은 파일을 씁니다. 웹판은 `web/client/shared/hwp.js`가 처음 HWP를 열 때만 WASM(약 24MB, 압축해 받으면 약 9MB, 같은 출처)을 받아 브라우저 안에서 바꿉니다(문서는 서버로 가지 않음, CSP에 `'wasm-unsafe-eval'`).
 - **한글이 계산한 줄 배치도 옮긴다**: rhwp가 문단의 줄 배치를 `hp:linesegarray`로 옮겨, 쪽 나눔이 원본에 가깝습니다. 점검한 문서는 한글 2022에서 원본 HWP와 쪽수가 같았습니다.
 - **라이선스 고지**: rhwp WASM에는 Rust crate 120여 개가 함께 묶여 있습니다. `scripts/rhwp-crate-licenses.mjs`가 rhwp 저장소(`@rhwp/core`와 같은 버전 태그)의 `Cargo.lock`으로 WASM에 들어가는 crate만 골라 라이선스 원문을 `desktop/licenses/rhwp-crates.txt`에 모으고, 빌드할 때 `THIRD-PARTY-NOTICES.txt`에 붙입니다. `@rhwp/core`를 올리면 이 스크립트를 다시 돌려야 빌드가 됩니다(GPL 계열만 고를 수 있는 crate가 있으면 멈춤).
 - **이름만 .hwpx인 HWP**도 같은 방법으로 바꿔 엽니다(그 파일에 다시 쓰지 않음). rhwp가 옮기지 못했다고 알린 것이 있으면 열 때 몇 군데인지 알려 줍니다.
@@ -119,7 +119,13 @@ DOCX는 OOXML(ECMA-376, ISO/IEC 29500) WordprocessingML zip 묶음입니다(`[Co
 - **새로 넣는 것**: AI가 넣는 제목·목록·표는 Word 제목 스타일, 목록 번호 정의, "표 구분선" 스타일을 씁니다. 요소 순서는 스키마 차례(`RPR_ORDER`·`PPR_ORDER`·`TCPR_ORDER`)를 지킵니다.
 - **새 문서**: Word 파일을 복사하지 않고 직접 만듭니다(`blank.js`, A4·맑은 고딕 10pt·줄 간격 1.08).
 - **화면**: 줄 높이는 Word처럼 글꼴마다 다른 "한 줄"을 어림합니다(맑은 고딕 11pt 한 줄 ≈ 19pt, Word가 찍은 PDF에서 잼).
-- **문단 간격**: Word는 맞닿은 두 문단 사이에 앞 문단 아래 간격과 뒷 문단 위 간격 가운데 큰 쪽 하나만 둡니다. 화면은 겹치는 몫을 뒷 문단 위 간격에서 빼는 장식으로 맞춥니다(`editor/docx/plugins.js`). 테두리가 있는 변은 글과 선 사이에 `w:space`만 두고 간격은 선 바깥에 둡니다. 한글과 영문·숫자 사이는 `text-autospace`로 조금 띄웁니다(Word의 1/4em보다 좁은 1/8em).
+- **문단 간격**: Word는 맞닿은 두 문단 사이에 앞 문단 아래 간격과 뒷 문단 위 간격 가운데 큰 쪽 하나만 둡니다. 화면은 겹치는 몫을 뒷 문단 위 간격에서 빼는 장식으로 맞춥니다(`editor/docx/plugins.js`). 테두리가 있는 변은 글과 선 사이에 `w:space`만 두고 간격은 선 바깥에 둡니다.
+- **줄바꿈**(`editor/docx/spaces.js`): Word에서 잰 규칙을 표시(장식)로 넣습니다. 한글과 영문·숫자 사이 1/4em(문단 설정에 따라), 한국어 Word 문서(`w:balanceSingleByteDoubleByteWidth`)의 빈칸은 한글 글자의 절반 너비(영문·숫자·기호 사이의 빈칸 하나만 글꼴 너비), 낱말 단위 문단은 빈칸과 붙임표 뒤에서만 줄바꿈, 호환 모드 14 이하는 줄 끝 문장 부호를 여백으로 내밈.
+- **머리글·바닥글·각주**(`docx/running.js`, `editor/docx/running.js`): 구역(`w:sectPr`)마다 첫 쪽·짝수 쪽·나머지 머리글을 정하고, 한 번 그려 높이를 잰 것을 쪽마다 복사합니다. 쪽 번호 필드는 저장된 결과 대신 실제 번호로 바꿉니다. 각주는 번호가 놓인 줄과 같은 쪽 아래에 두고 그만큼 본문 자리를 줄입니다. 보이기만 하며 파일은 고치지 않습니다: 이런 파일은 `peek()`로 읽습니다(`part()`로 읽으면 저장할 때 다시 쓰여 바이트가 달라지고, 깨진 파일이면 문서가 열리지 않습니다).
+- **표가 쪽을 넘을 때**: 모든 칸이 첫 줄(외톨이 줄 보호면 두 줄)을 놓을 수 있으면 행 가운데서 나눕니다. `w:cantSplit`·머리글 행·정한 높이(`w:trHeight`)가 글보다 큰 행은 통째로 넘기고, `w:tblHeader` 행은 쪽마다 되풀이합니다.
+- **구역의 용지와 가로 자리**(`editor/docx/places.js`): 편집기는 첫 구역의 용지 너비로 그립니다. 용지·여백이 다른 구역(가로 쪽 등)의 문단·표에는 좌우 여백을 달아 그 구역의 글 폭을 만들고, 쪽은 가장 긴 용지의 높이로 벌려 놓은 자리에 구역마다의 종이(`running.papers()`)를 그립니다. 표의 맞춤과 들여쓰기도 여기서 정합니다(호환 모드 14 이하는 첫 칸의 글이, 15는 테두리가 들여쓰기 자리에 옵니다). 다단은 한 단으로 그립니다.
+- **탭**(`editor/docx/tabs.js`): 탭의 너비는 앞뒤 글의 너비에 달려 있어, 쪽을 나누기 바로 앞에 화면을 재어 장식으로 답니다. 고친 문단만 다시 잽니다.
+- **글이 감싸는 그림**(`editor/docx/objects.js`의 `placeWrapped`): 가까운 가장자리에 붙인 float로 그립니다. 가운데 놓인 그림은 Word와 달리 넓은 한쪽에만 글을 둡니다. 인쇄는 문단을 하나씩 떼어 놓으므로 아래 문단에 같은 크기의 빈 float를 넣습니다(`print/document.js`).
 - **그림 배치**: 그림을 누르면 그림 메뉴(`components/PictureBar.jsx`), 두 번 누르면 그림 속성 창이 열립니다. 글자처럼(`wp:inline`)·글 앞으로·글 뒤로(`wp:anchor` + `wrapNone`, `behindDoc`)를 바꾸고 띄운 그림을 끌어 옮깁니다(`editor/docx/pictureEdit.js`, 조작 하나가 실행 취소 한 단계). 가로·세로는 단·문단 기준 자리(`posOffset`)입니다.
 - **겹침 순서 (다음 판)**: 맨 앞으로·앞으로·뒤로·맨 뒤로를 그림 메뉴·오른쪽 클릭·서식 메뉴에서 바꿉니다(두 형식 같은 이름). 값은 한글 `hp:pic zOrder`, Word `wp:anchor relativeHeight`(큰 쪽이 위, 글 앞과 글 뒤 `behindDoc`는 층이 달라 같은 층끼리만 겨룸)입니다. 규칙은 `common/pictures.js` `planZOrder` 하나를 AI(`set_picture`의 `order`)·Word 화면이 함께 씁니다: 값이 모두 같은 그림(넣은 그림은 다 같음)은 줄 선 차례대로 다른 값으로 다시 매긴 뒤 한 칸씩 옮기고, 맨 뒤로가 0 밑으로 내려가면 모두 올립니다. 한글 문서 화면은 rhwp `changeShapeZOrder`를 쓰는데, 그 코어는 그림(`Control::Picture`)을 세지 않아 그림에는 아무 일도 하지 않았다 — **코어 패치 010**이 그림을 도형과 한 줄로 세우고 같은 값을 정리합니다(코어 0.8.7-wenote.8). studio 패치 042는 그림에도 명령을 열고(`canChangeZOrder`), 오른쪽 클릭 메뉴(셸 허용 목록)·그림 막대에 차례 단추를 둡니다. Word 화면은 `editor.arrangePicture`가 같은 층 그림들의 `relativeHeight`를 한 번에(실행 취소 한 단계) 다시 적고, `z-index`로 보입니다(쪽 사이 가림막은 더 높게).
 
@@ -190,9 +196,9 @@ npm run web:build   # dist-web/
 
 ## 짜임
 
-rhwp의 판은 `scripts/rhwp-version.json`, 앱용 수정은 `patches/rhwp-studio/`에 고정합니다. `npm run rhwp:build`로 새 작업 폴더에서 다시 만들 수 있고, 결과와 SDK 지문은 `desktop/rhwp-studio/build.json`에서 검사합니다. 문서·글꼴·WASM은 앱에 포함하며 편집을 위해 외부 rhwp 사이트에 접속하지 않습니다.
+rhwp의 판은 `scripts/rhwp-version.json`, 앱용 수정은 `patches/rhwp-studio/`에 고정합니다. 0.9.3으로 올리며 그동안 쌓은 43개를 `001-wedocs.patch` 하나로 합쳤고(하나하나의 까닭은 git 기록에 있습니다), 상류의 AI 도우미는 빌드할 때 `RHWP_WITHOUT_AI=1`로 뺍니다. `npm run rhwp:build`로 새 작업 폴더에서 다시 만들 수 있고, 결과와 SDK 지문은 `desktop/rhwp-studio/build.json`에서 검사합니다. 문서·글꼴·WASM은 앱에 포함하며 편집을 위해 외부 rhwp 사이트에 접속하지 않습니다.
 
-코어의 저장 범위 수정은 `patches/rhwp-core/`에, 빌드 도구의 판은 `scripts/rhwp-core-version.json`에 고정합니다. Node의 옛 HWP 변환과 Studio는 로컬 패키지 `desktop/rhwp-core`의 **같은 WASM**을 사용합니다. 일반 `npm ci`·앱 빌드에는 Rust가 필요하지 않습니다. 코어를 다시 만들 때는 Rust **1.93.1**(`wasm32-unknown-unknown`), wasm-pack **0.15.0**, wasm-bindgen-cli **0.2.127**, Windows에서는 Visual Studio C++ Build Tools가 필요합니다.
+코어 수정은 `patches/rhwp-core/`에, 빌드 도구의 판은 `scripts/rhwp-core-version.json`에 고정합니다. 001은 누름틀·형광펜의 저장 범위, 002는 새 줄·칸이 지금 칸의 모양을 따르는 것, 003은 그림의 겹침 순서, 004는 그 시험, 005는 쪽 나누기(다음 쪽으로 넘길 표, 나눌 수 없는 첫 행, 쪽 크기 그림), 006은 앞을 고친 뒤 낡은 저장 쪽 경계를 이어 흘리고 저장 사본에 새 경계를 적는 것, 007은 칸 안 그림이 다음 쪽으로 넘어갈 때의 표 높이입니다. Node의 옛 HWP 변환과 Studio는 로컬 패키지 `desktop/rhwp-core`의 **같은 WASM**을 사용합니다. 일반 `npm ci`·앱 빌드에는 Rust가 필요하지 않습니다. 코어를 다시 만들 때는 Rust **1.93.1**(`wasm32-unknown-unknown`), wasm-pack **0.15.0**, wasm-bindgen-cli **0.2.127**, Windows에서는 Visual Studio C++ Build Tools가 필요합니다.
 
 ```powershell
 npm run rhwp:core:build  # 고정 source + 코어 패치 → desktop/rhwp-core
@@ -208,6 +214,8 @@ Windows PowerShell에서 옵션을 넘길 때는 `node scripts/build-rhwp-studio
 `npm run shell:check`는 세 브라우저에서 엔진 막대 숨김, 공통 도구의 실제 서식·표 삽입, 커서에 따른 눌림 상태, 배율과 AI 상태, 팝오버 키보드 동작을 검사합니다. 합성 HWPX·DOCX 화면 사진은 `scratch/shell-shots/`, 검사 결과는 `scratch/shell-check.json`에 남깁니다.
 
 `npm run shell:followup`은 복원한 메뉴, 글자 크기·줄 바꿈·칸 안 여백, 여백 표시 저장과 출력 제외, 공통 대화상자 테마를 세 브라우저에서 검사합니다. `npm run shell:electron`은 임시 설정으로 Windows 메뉴 줄과 새 탭의 설정 복원을 확인하고 앱 창 사진을 남깁니다. 추가 사진은 `scratch/shell-shots/followup-*.png`, 결과는 `scratch/shell-followup-check.json`과 `scratch/shell-followup-electron.json`에 있습니다.
+
+`npm run word:pages`는 Word로 만든 견본(`tests/fixtures/word-pages`: 구역, 첫 쪽·짝수 쪽 머리글, 큰 머리글, 각주, 표, 차례 탭·가로 쪽·감싸는 그림)을 크로미움·파이어폭스·웹킷으로 열어 Word가 뽑은 PDF와 쪽마다 같은 글이 놓이는지, 종이 크기가 같은지 봅니다. 글자 폭이 글꼴에 달려 있어 맑은 고딕이 있는 Windows에서만 돌고, 없으면 건너뜁니다.
 
 `npm test`에는 번들 WASM을 직접 쓰는 저장 회귀도 포함합니다. 생성형 누름틀 앞에 한글·이모지·결합 문자를 입력한 뒤 HWP/HWPX로 저장해 새 코어에서 재열고, 본문 전체와 필드 값이 정확한지 검사합니다. 북마크가 함께 있는 문서의 한 글자씩 입력, 후속 편집, 필드 값을 짧게·길게·빈값으로 바꾸는 경우도 저장·재열기로 확인합니다. 누름틀 옆에 수식이 두 개 있는 경우에는 입력 API별 글자 좌표를 구분해 각 수식의 위치·순서와 필드 값 변경 후 저장 결과를 독립 XML 해석과 함께 검사합니다. 이 검사는 Rust 빌드나 사용자 문서를 요구하지 않습니다.
 

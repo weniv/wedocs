@@ -1,0 +1,147 @@
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index fa9aed6..13c4ce0 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -1827,6 +1827,47 @@ pub(crate) fn stored_own_band_first_line_origin_hu(para: &Paragraph) -> Option<i
+     (origin >= 0).then(|| i32::try_from(origin).ok()).flatten()
+ }
+ 
++/// [wedocs] 문단의 첫 저장 줄이 자기가 품은 종이·쪽 기준 개체의 바로 아래에서 시작하는가.
++/// `body_top` 은 종이 위 끝에서 본문까지(HWPUNIT). 줄 자리는 본문 위 끝에서 잰다.
++pub(crate) fn stored_first_line_sits_below_fixed_object(para: &Paragraph, body_top: i32) -> bool {
++    use crate::model::paragraph::LineSeg;
++    use crate::model::shape::{TextWrap, VertAlign, VertRelTo};
++    let Some(first) = para.line_segs.first() else {
++        return false;
++    };
++    if para.stored_text_partition_is_dirty()
++        || para.cell_format_vpos_dirty
++        || first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
++    {
++        return false;
++    }
++    para.controls.iter().any(|control| {
++        let common = match control {
++            Control::Picture(picture) => &picture.common,
++            Control::Shape(shape) => shape.common(),
++            Control::Table(table) => &table.common,
++            _ => return false,
++        };
++        let origin = match common.vert_rel_to {
++            VertRelTo::Paper => i64::from(body_top),
++            VertRelTo::Page => 0,
++            _ => return false,
++        };
++        if common.treat_as_char
++            || common.vert_align != VertAlign::Top
++            || !matches!(common.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
++        {
++            return false;
++        }
++        let bottom = i64::from(common.vertical_offset as i32)
++            + i64::from(common.height)
++            + i64::from(common.margin.bottom)
++            - origin;
++        // 저장 단위의 반올림(1px 안팎)만 봐준다
++        (i64::from(first.vertical_pos) - bottom).abs() <= 80
++    })
++}
++
+ /// [#9396] 문단 마지막 줄에 앵커된 자리차지 개체가 **다음 문단**을 자기 아래로 민 저장
+ /// 사다리의 개체 원점(문단 첫 줄 기준 HWPUNIT).
+ ///
+diff --git a/src/renderer/typeset/section/stored_reset.rs b/src/renderer/typeset/section/stored_reset.rs
+index e4f63cb..2fb2a32 100644
+--- a/src/renderer/typeset/section/stored_reset.rs
++++ b/src/renderer/typeset/section/stored_reset.rs
+@@ -379,6 +379,21 @@ impl TypesetEngine {
+                     && !para_hosts_page_anchored_block(para)
+                     && crate::renderer::layout::stored_own_band_first_line_origin_hu(para)
+                         == Some(0);
++                // [wedocs] 종이·쪽에 못 박은 개체 바로 아래로 밀린 첫 줄이 앞 문단 줄보다 위이면
++                // 그 개체는 새 쪽의 것이다. 놓치면 쪽 크기 그림 두 장이 한 쪽에 겹쳐 아래 그림이 가려진다.
++                // 두 줄이 모두 저장된 그대로일 때만 보므로 다른 문단을 고친 뒤에도 지킨다.
++                let fixed_band_page_restart = st.col_count == 1
++                    && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
++                    && cv > 0
++                    && cv < pv
++                    && pv > 5000
++                    && para.column_type == ColumnBreakType::None
++                    && !prev_para.stored_text_partition_is_dirty()
++                    && !prev_para.cell_format_vpos_dirty
++                    && crate::renderer::layout::stored_first_line_sits_below_fixed_object(
++                        para,
++                        crate::renderer::px_to_hwpunit(st.layout.body_area.y, self.dpi),
++                    );
+                 // 직전 저장 리셋 뒤의 사다리가 그 구간 내용의 높이를 담지 못했으면 그 끝의
+                 // vpos 0 은 이 쪽 기하의 쪽 경계가 아니다(한/글은 다시 흘린다). 증거는 두
+                 // 가지다: 저장 줄 없는 보이는 문단에 자리를 남기지 않은 사다리, 저장 줄을
+@@ -430,6 +445,7 @@ impl TypesetEngine {
+                         || stored_picture_group_reset
+                         || coanchored_host_reset
+                         || own_band_page_restart
++                        || fixed_band_page_restart
+                         || self.stored_leading_float_frame(st, paragraphs, para_idx, measured_tables, styles)
+                             .is_some_and(|frame| frame.restart)
+                         || reconstructed_source_vpos.is_some()
+diff --git a/src/renderer/typeset/table/block/entry.rs b/src/renderer/typeset/table/block/entry.rs
+index e984ea5..8cc4bc3 100644
+--- a/src/renderer/typeset/table/block/entry.rs
++++ b/src/renderer/typeset/table/block/entry.rs
+@@ -3410,6 +3410,7 @@ impl TypesetEngine {
+                     || (p.flow == crate::renderer::float_placement::ParagraphFloatFlow::EmptyHost
+                         && matches!(table.layout_page_break(), crate::model::table::TablePageBreak::None)
+                         && ft.table_footnotes.is_empty()
++                        && !stored_successor_stays_beside_host(para, paragraphs_all.get(para_idx + 1), table)
+                         && st.current_footnote_height <= 0.0
+                         && p.table_top + ft.effective_height <= available + below_body_slack)
+                     })))
+@@ -3714,6 +3715,27 @@ impl TypesetEngine {
+     }
+ }
+ 
++/// [wedocs] 다음 문단의 저장 첫 줄이 호스트 줄 바로 아래, 표가 차지할 띠 안에서 시작하는가.
++/// 한/글이 표를 다음 쪽으로 넘기고 뒤 글을 이 쪽에 이어 놓았다는 기록이다. 이때 표를 아래 여백으로
++/// 내려 놓으면 쪽 번호를 덮고 종이 끝에서 잘린다.
++fn stored_successor_stays_beside_host(
++    host: &crate::model::paragraph::Paragraph,
++    next: Option<&crate::model::paragraph::Paragraph>,
++    table: &crate::model::table::Table,
++) -> bool {
++    let stored = |line: &&crate::model::paragraph::LineSeg| !is_synthetic_line_seg(line);
++    host.line_segs
++        .iter()
++        .rev()
++        .find(stored)
++        .zip(next.and_then(|next| next.line_segs.iter().find(stored)))
++        .is_some_and(|(host, next)| {
++            next.vertical_pos > host.vertical_pos
++                && i64::from(next.vertical_pos)
++                    < i64::from(host.vertical_pos) + i64::from(table.common.height)
++        })
++}
++
+ /// 앞 글자처럼 취급 표의 host 글줄은 저장 사다리에서 표 높이만큼 흐름을 차지한다.
+ /// 뒤 문단의 저장 원점이 그 글줄이 끝나기 전이면 같은 쪽의 프레임이 아니다
+ /// (한/글은 vpos 를 되감아 새 쪽에서 시작한다).
+diff --git a/src/renderer/typeset/table/block/prepare.rs b/src/renderer/typeset/table/block/prepare.rs
+index d57e6ca..7933b84 100644
+--- a/src/renderer/typeset/table/block/prepare.rs
++++ b/src/renderer/typeset/table/block/prepare.rs
+@@ -1575,7 +1575,15 @@ impl TypesetEngine {
+                 && !st.current_items.is_empty()
+                 && !host_starts_new_stored_page
+                 && !first_row_cut_fits_here;
+-            let multirow_clean_defer = !first_row_splittable
++            // [wedocs] 왼쪽 칸의 글 한 줄이 들어가도 옆 칸이 나눌 수 없는 표·그림이면 행은 나뉘지 않는다.
++            // 행 스캐너의 실제 컷이 남은 공간에 들지 않으면 첫 행을 이 쪽에 통째로 넘쳐 놓게 되므로,
++            // 새 쪽에 들어가는 여러 행 표는 한/글처럼 다음 쪽에서 시작한다.
++            let first_row_cannot_split_here = !first_row_splittable
++                || (!st.current_items.is_empty()
++                    && first_row_has_visible_content
++                    && !first_row_cut_fits_here
++                    && !opening_unit_fits_here);
++            let multirow_clean_defer = first_row_cannot_split_here
+                 && row_count > 1
+                 && first_block_end < row_count
+                 && fits_fresh_page

@@ -122,12 +122,15 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
   const style = document.createElement("style");
   document.head.appendChild(style);
   let cssVersion = -1;
-  const refreshCss = () => {
-    if (cssVersion === hdoc.header.version) return;
+  const refreshCss = (force = false) => {
+    if (cssVersion === hdoc.header.version && force !== true) return;
     cssVersion = hdoc.header.version;
     style.textContent = format.css(hdoc.header);
   };
   refreshCss();
+  // 뒤늦게 온 글꼴로 빈칸 너비를 다시 잰다 (Word 문서). 쪽 나누기도 같은 일로 다시 잰다
+  const onFonts = () => { if (hdoc.header.balanceSpaces) refreshCss(true); running?.reset(); };
+  document.fonts?.addEventListener("loadingdone", onFonts);
 
   let dirty = false, changeSeq = 0;
   const context = {
@@ -186,6 +189,8 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
   };
 
   const formatPlugins = format.plugins(hdoc);
+  // 구역과 머리글·바닥글 (Word 문서). 머리글 파일의 글자 모양을 새로 읽으면 CSS도 다시 쓴다
+  const running = format.running?.({ ddoc: hdoc, store, mount, page, onStyles: refreshCss }) || null;
   // 쪽을 재기 전에 형식이 화면을 맞춘다 (HWPX: 한글 줄 나눔을 따르다 넘치는 문단 고르기)
   const prepare = (editorView) => formatPlugins.reduce((changed, plugin) => (plugin.check ? plugin.check(editorView) || changed : changed), false);
   let state = EditorState.create({
@@ -202,13 +207,14 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
       dropCursor({ color: "#2f6fec", width: 2 }),
       gapCursor(),
       tableEditing({ allowTableNodeSelection: true }),
-      paginationPlugin({ page, onPages, gap, prepare }),
+      paginationPlugin({ page, onPages, gap, prepare, keepOf: format.keepOf?.(hdoc, store), running }),
       aiFlashPlugin(),
       fieldHintPlugin(),
       findPlugin(),
       // Word 문서의 그림: 띄운 그림 끌어 옮기기, 두 번 눌러 그림 속성 창
       ...(format.id === "docx" ? [pictureEditPlugin({ move: (pos, dx, dy) => changePicture(pos, { dx, dy }), open: () => { for (const listener of pictureDialogListeners) listener(); } })] : []),
       ...formatPlugins,
+      ...(running?.plugins || []),
     ],
   });
   // 표 짜임이 어긋난 문서는 열 때 한 번 맞춘다 (실행 취소 기록에는 넣지 않는다)
@@ -487,6 +493,14 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
     /** 쪽 나누기를 다시 잰다 (인쇄 전 등) */
     remeasure: () => remeasure(view),
     layoutInfo: () => layoutInfo(api),
+    /** 쪽 k의 자리에서 본문이 놓이는 위·아래 끝 (px). 구역의 용지·여백이나 머리글 높이가 다르면 쪽마다 다르다 */
+    bodyArea: (k) => {
+      const geometry = page(), inset = running?.inset(k) || { header: 0, footer: 0 };
+      return {
+        top: (geometry.top + geometry.header + inset.header) / 75,
+        bottom: ((running?.tall() || geometry.height) - geometry.bottom - geometry.footer - inset.footer) / 75,
+      };
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -605,6 +619,8 @@ export const createEditor = (mount, { bytes, format: formatId, onChange, onPages
       view.destroy();
       style.remove();
       images.dispose();
+      running?.dispose();
+      document.fonts?.removeEventListener("loadingdone", onFonts);
     },
   };
   return api;

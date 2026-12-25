@@ -24,6 +24,7 @@ export const verifyRhwpCore = (dir) => {
     || build.coreVersion !== expected.version || build.version !== upstream.version || build.commit !== upstream.commit
     || build.repository !== upstream.repository || build.rustToolchain !== expected.rustToolchain
     || build.wasmPackVersion !== expected.wasmPackVersion || build.wasmBindgenVersion !== expected.wasmBindgenVersion
+    || JSON.stringify(build.cargoFeatures) !== JSON.stringify(expected.cargoFeatures)
     || build.optimization !== "cargo-release-no-wasm-opt" || build.pathRemapping !== true
     || !/^[a-f0-9]{64}$/.test(build.cargoLockHash || "")
     || JSON.stringify(build.patches) !== JSON.stringify(patches)) invalid();
@@ -56,7 +57,7 @@ export const verifyRhwpStudio = (dir, { coreDir, sdkDir }) => {
   for (const name of files) if (hash(fs.readFileSync(path.join(dir, name))) !== build.hashes[name]) invalid();
   const wasm = files.filter((name) => /(?:^|\/)rhwp_bg(?:-[^/]+)?\.wasm$/.test(name));
   if (wasm.length !== 1 || build.hashes[wasm[0]] !== core.hashes["rhwp_bg.wasm"]) invalid();
-  const sdkFiles = ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "index.d.ts", "LICENSE"];
+  const sdkFiles = ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "password-save-contract.js", "index.d.ts", "LICENSE"];
   if (!isDeepStrictEqual(Object.keys(build.sdkHashes || {}).sort(), sdkFiles.sort())) invalid();
   for (const name of sdkFiles) if (hash(fs.readFileSync(path.join(sdkDir, name))) !== build.sdkHashes[name]) invalid();
   return { build, core };

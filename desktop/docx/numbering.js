@@ -102,6 +102,8 @@ export const formatNumber = (n, format) => {
       return CIRCLED(n);
     case "decimalEnclosedParen":
       return `(${n})`;
+    case "numberInDash":
+      return `- ${n} -`;
     case "decimalEnclosedFullstop":
       return `${n}.`;
     case "decimalFullWidth":

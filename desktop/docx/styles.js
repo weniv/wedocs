@@ -268,11 +268,42 @@ const applyPPr = (props, pPr) => {
       case "w:keepNext":
         props.keepNext = onOff(el);
         break;
+      case "w:keepLines":
+        props.keepLines = onOff(el);
+        break;
+      case "w:widowControl":
+        props.widowControl = onOff(el);
+        break;
+      case "w:wordWrap":
+        props.wordWrap = onOff(el);
+        break;
+      case "w:overflowPunct":
+        props.hangPunct = onOff(el);
+        break;
+      case "w:framePr":
+        props.frame = el.attrs;
+        break;
+      case "w:autoSpaceDE":
+        props.autoSpaceDE = onOff(el);
+        break;
+      case "w:autoSpaceDN":
+        props.autoSpaceDN = onOff(el);
+        break;
       case "w:pageBreakBefore":
         props.pageBreakBefore = onOff(el);
         break;
       case "w:contextualSpacing":
         props.contextual = onOff(el);
+        break;
+      case "w:tabs":
+        // 탭 자리는 겹칠수록 더해진다. clear는 앞에 겹친 같은 자리를 지운다
+        props.tabs = new Map(props.tabs);
+        for (const tab of el.children) {
+          if (typeof tab === "string" || tab.name !== "w:tab") continue;
+          const at = num(tab.attrs["w:pos"]);
+          if (val(tab) === "clear") props.tabs.delete(at);
+          else if (val(tab) !== "bar") props.tabs.set(at, { type: val(tab) || "left", leader: tab.attrs["w:leader"] || "none" });
+        }
         break;
       case "w:outlineLvl":
         props.outline = num(val(el), 9);
@@ -394,6 +425,9 @@ export const createDocxStyles = (doc, previous = null) => {
   const stylesXml = doc.relatedPart?.("styles") || null;
   const root = stylesXml?.root || null;
   const theme = readTheme(doc);
+  const compat = child(doc.peekRelated?.("settings")?.root, "w:compat");
+  // 호환 모드 (적지 않으면 Word 2007 방식). Word 2013부터의 방식(15)은 문장 부호를 여백으로 내밀지 않고, 표의 테두리를 여백에 맞춘다
+  const oldLayout = !elements(compat, "w:compatSetting").some((el) => el.attrs["w:name"] === "compatibilityMode" && Number(el.attrs["w:val"]) >= 15);
   const defaults = {
     rPr: child(child(child(root, "w:docDefaults"), "w:rPrDefault"), "w:rPr"),
     pPr: child(child(child(root, "w:docDefaults"), "w:pPrDefault"), "w:pPr"),
@@ -649,8 +683,21 @@ export const createDocxStyles = (doc, previous = null) => {
       next: after * TWIP,
       lineSpacing,
       keepWithNext: !!props.keepNext,
+      keepLines: !!props.keepLines,
+      // 스타일 어디에도 적지 않으면 켜진 것이다 (Word의 '단락의 첫 줄/마지막 줄 분리 방지')
+      widowControl: props.widowControl !== false,
+      // 한글과 영문(DE)·숫자(DN) 사이의 자동 간격. 적지 않으면 켜진 것이고, 한국어 Word의 기본 스타일은 꺼 둔다
+      autoSpace: { latin: props.autoSpaceDE !== false, digit: props.autoSpaceDN !== false },
+      // 한글 낱말 가운데서도 줄을 바꾼다 (Word의 '한글 단어 잘림 허용'. 한국어 Word의 기본 스타일이 켜 둔다)
+      breakWords: props.wordWrap === false,
+      // 줄 끝의 문장 부호 하나가 넘치면 여백으로 내민다 (끄지 않으면 켜진 것. 호환 모드 14 이하에서만 한다)
+      hangPunct: oldLayout && props.hangPunct !== false,
+      // 틀(w:framePr): 옛 방식으로 넣은 쪽 번호처럼 글 흐름 밖에 놓은 문단
+      frame: props.frame || null,
       pageBreakBefore: !!props.pageBreakBefore,
       contextual: !!props.contextual,
+      // 탭 자리 (문단이 놓인 단의 왼쪽 끝에서, HWPUNIT)
+      tabs: [...(props.tabs || [])].map(([at, tab]) => ({ pos: at * TWIP, ...tab })).sort((a, b) => a.pos - b.pos),
       numbering: props.numPr,
       outlineLevel: outline,
       heading: { type: props.numPr ? "NUMBER" : outline !== null ? "OUTLINE" : "NONE", idRef: 0, level: outline ?? props.numPr?.ilvl ?? 0 },
@@ -879,6 +926,9 @@ export const createDocxStyles = (doc, previous = null) => {
     get version() {
       return version;
     },
+    // 한국어 Word의 호환 설정: 한글과 맞닿은 빈칸을 한글 글자의 절반 너비로 (화면 css.js·spaces.js)
+    oldLayout,
+    balanceSpaces: onOff(child(compat, "w:balanceSingleByteDoubleByteWidth")),
     // ── HWPX header와 같은 부름 ──
     charPr,
     paraPr,
@@ -926,6 +976,16 @@ export const createDocxStyles = (doc, previous = null) => {
       const margins = {};
       for (const style of chainOf(styleId || defaultTable)) Object.assign(margins, parseMargins(child(style.tblPr, "w:tblCellMar")));
       return margins;
+    },
+    /** 표 스타일이 정한 가로 자리 { align, indent: twip 또는 null } */
+    tableStylePlace: (styleId) => {
+      const place = { align: null, indent: null };
+      for (const style of chainOf(styleId || defaultTable)) {
+        const align = val(child(style.tblPr, "w:jc")), indent = child(style.tblPr, "w:tblInd");
+        if (align) place.align = align;
+        if (indent && (indent.attrs["w:type"] || "dxa") === "dxa") place.indent = num(indent.attrs["w:w"]);
+      }
+      return place;
     },
     /** 문단 글자 크기 (pt, 직접 모양을 빼고) */
     paragraphFontSize: (paraId) => inheritedCharProps(contextOfPara(paraId), null).size ?? 10,

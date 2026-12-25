@@ -24,8 +24,9 @@ let server;
 function inspectLayout() {
   const e = window.__kodocsEditor, dom = e.view.dom, box = dom.getBoundingClientRect();
   const scale = box.width / parseFloat(getComputedStyle(dom).width);
-  const page = e.page(), height = page.height / 75, stride = height + 24;
-  const topMargin = (page.top + page.header) / 75, bottomMargin = (page.bottom + page.footer) / 75;
+  const sheets = document.querySelectorAll('.sheets > .sheet');
+  // 구역마다 용지가 다르면 쪽은 가장 긴 용지의 높이로 벌려 놓고, 본문 자리는 쪽마다 다르다
+  const stride = sheets.length > 1 ? parseFloat(sheets[1].style.top) : Infinity;
   // 원래 프로그램의 쪽 경계를 지키려고 아래 여백에 조금 넘치게 둔 쪽 (plugins.js paginationSlack)
   const slackPages = new Set((dom.dataset.paginationSlack || '').split(',').filter(Boolean).map(Number));
   const slack = parseFloat(dom.dataset.paginationSlackPx) || 0;
@@ -33,14 +34,14 @@ function inspectLayout() {
   const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
   let text, lines = 0;
   while ((text = walker.nextNode())) {
-    if (!text.textContent.trim() || text.parentElement.closest('.page-gap,.page-numbers,.is-floating')) continue;
+    if (!text.textContent.trim() || text.parentElement.closest('.page-gap,.page-numbers,.docx-running,.is-floating')) continue;
     const range = document.createRange(); range.selectNodeContents(text);
     for (const r of range.getClientRects()) {
       if (r.width < 1 || r.height < 1) continue;
       lines++;
       const y = (r.top - box.top) / scale, end = (r.bottom - box.top) / scale;
-      const k = Math.max(0, Math.floor((y + end) / 2 / stride));
-      if (y < k * stride + topMargin - 3 || end > k * stride + height - bottomMargin + 3 + (slackPages.has(k) ? slack : 0)) {
+      const k = Math.max(0, Math.floor((y + end) / 2 / stride)), start = k && k * stride, body = e.bodyArea(k);
+      if (y < start + body.top - 3 || end > start + body.bottom + 3 + (slackPages.has(k) ? slack : 0)) {
         // 보고서에 사용자 문서 본문을 남기지 않는다.
         violations.push({ page: k + 1, top: y, bottom: end });
       }
@@ -120,7 +121,7 @@ async function check(browser, browserName, item, url, round) {
       const position = await frame.evaluate(text => {
         const e = window.__kodocsEditor, dom = e.view.dom, box = dom.getBoundingClientRect();
         const scale = box.width / parseFloat(getComputedStyle(dom).width);
-        const stride = e.page().height / 75 + 24;
+        const sheets = document.querySelectorAll('.sheets > .sheet'), stride = sheets.length > 1 ? parseFloat(sheets[1].style.top) : Infinity;
         const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
         for (let node; (node = walker.nextNode());) {
           const at = node.textContent.indexOf(text);
@@ -128,7 +129,7 @@ async function check(browser, browserName, item, url, round) {
           const range = document.createRange(); range.setStart(node, at); range.setEnd(node, at + text.length);
           const y = (range.getBoundingClientRect().top - box.top) / scale;
           const k = Math.floor(y / stride);
-          return { page: k + 1, offset: y - k * stride, top: (e.page().top + e.page().header) / 75 };
+          return { page: k + 1, offset: y - (k && k * stride), top: e.bodyArea(k).top };
         }
         return null;
       }, expected.text);

@@ -1,4 +1,4 @@
-rhwp-studio bundled fonts (rhwp 0.8.7, commit 1a76570e833917d15817415a53c09ad61ab3203f)
+rhwp-studio bundled fonts (rhwp 0.9.3, commit d29161a12171a8dab4982089752b25414fd2bd4f)
 The font files are copied unchanged from assets/fonts in the pinned rhwp source.
 Copyright records below are read from each bundled font. Happiness Sans belongs to THE HYUNDAI (Hyundai Department Store).
 Font license texts are copied from the font distributors. These licenses also apply to the bundled WOFF2 files.
@@ -63,6 +63,11 @@ Copyright 2012--2014 for Latin Modern Math OTF by B. Jackowski, P. Strzelczyk an
 
 
 
+LatinModernMath-VariableOutline-subset.otf
+Copyright 2012--2014 for Latin Modern Math OTF by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX users groups).
+RHWP LMM Variable Outline: letters subset derived from Latin Modern Math by the rhwp project. GUST Font License.
+http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt
+
 NanumGothic-Bold.woff2
 Copyright © 2011 NHN Corporation. All rights reserved. Font designed by Sandoll Communications Inc.
 
@@ -117,6 +122,16 @@ NotoSansKR-Regular.woff2
 (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
 
 
+
+NotoSansMath-Regular.woff2
+Copyright 2018 Google LLC. All Rights Reserved.
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
+
+NotoSansSymbols2-Regular.ttf
+Copyright 2017 Google Inc. All Rights Reserved.
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
 
 NotoSerifKR-Bold.woff2
 (c) 2017-2024 Adobe (http://www.adobe.com/).
@@ -182,10 +197,17 @@ Copyright © 2023 길형진
 This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL
 http://scripts.sil.org/OFL
 
-SourceHanSerifK-OldHangul-subset.woff2
+RHWPOldHangul-Regular.woff2
 © 2017-2024 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+RHWP Old Hangul: old Hangul subset derived from Source Han Serif K by the rhwp project (renamed).
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
 
-
+RHWPPublicBatang-Regular.woff2
+Copyright 2024 The Batang and Gungsuh Project Authors (https://github.com/googlefonts/batang)
+RHWP Public Batang: derived from Google Fonts Batang by the rhwp project.
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
 
 SpoqaHanSans-Regular.woff2
 Copyright  2015 Spoqa (http://bi.spoqa.com/)

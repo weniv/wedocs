@@ -38,8 +38,7 @@ const roman = (n) => ROMAN.reduce((out, [value, digits]) => { while (n >= value)
 const letter = (n) => String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.floor((n - 1) / 26) + 1);
 const NOTE_FORMATS = { decimal: String, lowerRoman: roman, upperRoman: (n) => roman(n).toUpperCase(), lowerLetter: letter, upperLetter: (n) => letter(n).toUpperCase() };
 const noteNumbers = (ddoc) => {
-  let settings = null;
-  try { settings = ddoc.part?.("word/settings.xml")?.root; } catch { settings = null; }
+  const settings = ddoc.peekRelated?.("settings")?.root;
   const format = (name, fallback) => {
     const pr = child(settings, name);
     const fmt = child(pr, "w:numFmt")?.attrs["w:val"];
@@ -64,9 +63,11 @@ const paragraphNode = (reader, p, { tblStyle = null, group = null } = {}) => {
   const items = paragraphItems(p, { header, tblStyle, templates: reader.templates });
   const paraPr = header.paraId(paragraphContext(p, tblStyle), child(p, "w:pPr"));
   const emptyCp = markCharPr(p, header, tblStyle);
-  // 맨 앞(보이지 않는 표시 뒤)의 쪽 나누기는 문단 속성으로 (화면이 쪽을 나눈다)
+  // 맨 앞(보이지 않는 표시 뒤)의 쪽 나누기는 문단 속성으로 (화면이 쪽을 나눈다). 쪽 나누기만 든 문단은 그대로 둔다:
+  // Word는 그 문단을 앞쪽에 남기고 다음 문단을 새 쪽 맨 위에서 시작한다 (빈 줄이 새 쪽에 생기지 않는다)
   let pageBreak = !!header.paraPr(paraPr)?.pageBreakBefore;
-  const first = items.findIndex((item) => !(item.type === "object" && objectKind(item.el).kind === "hidden"));
+  const shown = items.map((item, index) => ({ item, index })).filter(({ item }) => !(item.type === "object" && objectKind(item.el).kind === "hidden"));
+  const first = shown.length > 1 ? shown[0].index : -1;
   if (first >= 0 && isPageBreak(items[first])) {
     items.splice(first, 1);
     pageBreak = true;
@@ -284,7 +285,9 @@ const paragraphElement = (writer, node) => {
   if (extra.id === "0" || writer.usedIds.has(attrs["w14:paraId"])) for (const key of NEW_PARAGRAPH_IDS) delete attrs[key];
   if (attrs["w14:paraId"]) writer.usedIds.add(attrs["w14:paraId"]);
   const sectPr = ownsSection ? cloneNode(store.get(sectKey)) : null;
-  const pPr = header.paragraphProps(node.attrs.paraPr, node.attrs.emptyCp, sectPr);
+  // 화면에서 만든 빈 새 쪽: 나누기 글자(w:br)만 넣으면 Word가 그 문단을 앞쪽에 두므로 문단 속성으로 적는다
+  const emptyPage = node.attrs.pageBreak && !node.childCount && !header.paraPr(node.attrs.paraPr)?.pageBreakBefore;
+  const pPr = header.paragraphProps(emptyPage ? header.ensureParaPr(node.attrs.paraPr, { pageBreakBefore: true }) : node.attrs.paraPr, node.attrs.emptyCp, sectPr);
   const items = [];
   let lastCp = null;
   node.forEach((inline) => {
@@ -300,7 +303,7 @@ const paragraphElement = (writer, node) => {
       if (el) items.push({ type: isRunLevel(el) ? "inline" : "object", el: cloneNode(el), charPr: cp, wraps });
     }
   });
-  if (node.attrs.pageBreak && !header.paraPr(node.attrs.paraPr)?.pageBreakBefore) {
+  if (node.attrs.pageBreak && !emptyPage && !header.paraPr(node.attrs.paraPr)?.pageBreakBefore) {
     items.unshift({ type: "inline", el: PAGE_BREAK(), charPr: items.find((item) => item.type === "text")?.charPr ?? String(node.attrs.emptyCp), wraps: [] });
   }
   const p = { name: "w:p", attrs, children: pPr ? [pPr] : [] };

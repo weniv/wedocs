@@ -1,6 +1,6 @@
 {
   "name": "@rhwp/core",
-  "version": "0.8.7-wenote.8",
+  "version": "0.9.3-wenote.5",
   "private": true,
   "description": "wenote kodocs bundled rhwp core",
   "type": "module",
@@ -21,8 +21,8 @@
     "build.json"
   ],
   "wenote": {
-    "upstreamVersion": "0.8.7",
-    "upstreamCommit": "1a76570e833917d15817415a53c09ad61ab3203f",
+    "upstreamVersion": "0.9.3",
+    "upstreamCommit": "d29161a12171a8dab4982089752b25414fd2bd4f",
     "buildManifest": "build.json"
   }
 }

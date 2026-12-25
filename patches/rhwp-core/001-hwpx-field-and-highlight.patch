@@ -1,0 +1,1129 @@
+diff --git a/src/document_core/commands/paragraph_block/validation/support.rs b/src/document_core/commands/paragraph_block/validation/support.rs
+index 59b9f871d8d5d058f1e4e96ad9d431590fd1a772..eec4c1e51995360662bd98fc5b1a658fe071d2c5 100644
+--- a/src/document_core/commands/paragraph_block/validation/support.rs
++++ b/src/document_core/commands/paragraph_block/validation/support.rs
+@@ -367,6 +367,6 @@ fn plain_hyperlink_parameters(field: &Field) -> bool {
+         && value == &field.command
+         && field
+             .raw_parameters_xml
+-            .as_ref()
+-            .is_none_or(|raw| raw == &field.parameters.render_xml("parameters"))
++            .as_deref()
++            .is_none_or(|raw| raw == field.parameters.render_xml("parameters"))
+ }
+diff --git a/src/document_core/queries/field_query.rs b/src/document_core/queries/field_query.rs
+index da9e525a816c2fbcd58adfbb7cf00048b07d7cc6..f51b6475df8d395a444e49b28ac2030625160afe 100644
+--- a/src/document_core/queries/field_query.rs
++++ b/src/document_core/queries/field_query.rs
+@@ -1743,6 +1743,7 @@ fn collect_fields_from_paragraph(
+                                 extra_properties: 0,
+                                 ctrl_data_name: Some(fname.clone()),
+                                 instance_id: None,
++                                hwpx_metadata: None,
+                                 raw_type: None,
+                                 memo_index: 0,
+                                 memo_paragraphs: Vec::new(),
+@@ -2640,6 +2641,7 @@ fn insert_click_here_field_in_para(
+         field_id,
+         ctrl_id: tags::FIELD_CLICKHERE,
+         instance_id: None,
++        hwpx_metadata: None,
+         raw_type: None,
+         ctrl_data_name: if name.is_empty() {
+             None
+@@ -2952,6 +2954,7 @@ mod tests {
+             field_id: ctrl_id,
+             ctrl_id,
+             instance_id: None,
++            hwpx_metadata: None,
+             raw_type: None,
+             ctrl_data_name: None,
+             memo_index: 0,
+diff --git a/src/document_core/queries/memo_query.rs b/src/document_core/queries/memo_query.rs
+index 947b7bb4f98a8d45e0bf66743fa113514c14a54d..628fc374cc23760cbebb683a57107a773033986d 100644
+--- a/src/document_core/queries/memo_query.rs
++++ b/src/document_core/queries/memo_query.rs
+@@ -1968,6 +1968,7 @@ fn new_memo_field(
+         field_id,
+         ctrl_id: tags::FIELD_UNKNOWN,
+         instance_id: None,
++        hwpx_metadata: None,
+         raw_type: None,
+         ctrl_data_name: None,
+         memo_index: number,
+diff --git a/src/document_core/queries/rendering.rs b/src/document_core/queries/rendering.rs
+index 94c2ebe6f726a018e908382808ff6e603aeecd6d..f0818343ccad7fa0a88d0f19f56921632b02afd4 100644
+--- a/src/document_core/queries/rendering.rs
++++ b/src/document_core/queries/rendering.rs
+@@ -8993,6 +8993,7 @@ impl DocumentCore {
+             || paragraph.text.encode_utf16().count() != new_text_len
+             || !paragraph.controls.is_empty()
+             || !paragraph.range_tags.is_empty()
++            || !paragraph.markpen_marks.is_empty()
+             || !paragraph.field_ranges.is_empty()
+             || !paragraph.orphan_field_ends.is_empty()
+             || !paragraph.tab_extended.is_empty()
+diff --git a/src/model/control.rs b/src/model/control.rs
+index f957220a909aa330cb3e967ed9a267507bfec747..15506d21955b962551dee7970fe25781c21c7207 100644
+--- a/src/model/control.rs
++++ b/src/model/control.rs
+@@ -750,6 +750,23 @@ fn unescape_parameter_xml(s: &str) -> String {
+ #[cfg(test)]
+ mod parameter_list_codec_tests;
+ 
++/// HWPX 전용 필드 metadata. 드문 부가 값을 묶어 모든 Control의 inline 크기가
++/// 커지지 않게 하며, 각 Option은 부재와 빈 값의 존재를 구별한다.
++#[derive(Debug, Clone, Default, serde::Serialize)]
++pub struct HwpxFieldMetadata {
++    /// fieldBegin의 zorder 원문. xs:integer에는 고정 비트폭과 기본값이 없으므로
++    /// 음수·큰 정수·부호/선행 0을 정수 변환 없이 보존한다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub z_order: Option<String>,
++    /// 한컴 HWPX가 쓰는 부가 metaTag 속성. 정식 child와 별개다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub meta_tag_attribute: Option<String>,
++    /// 정식 hp:metaTag child의 텍스트(Core MetaTagType: mixed text).
++    /// XML 원문이나 namespace 이름은 저장하지 않는다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub meta_tag_text: Option<String>,
++}
++
+ /// 필드 컨트롤
+ #[derive(Debug, Clone, Default, serde::Serialize)]
+ pub struct Field {
+@@ -776,6 +793,10 @@ pub struct Field {
+     /// `id`(=field_id, 문서 내 고유)와 별개 값이며 실물 파일에서 서로 다를 수 있다(#1512).
+     /// `None` 이면 fieldid 속성 자체가 없었거나 파서가 값을 못 읽은 경우 — 방출 생략.
+     pub instance_id: Option<u32>,
++    /// HWPX fieldBegin의 부가 metadata. 기존 이름·id·속성 비트의 권위와 별개다.
++    /// HWP5에는 검증된 대응 슬롯이 없어 그 포맷으로 저장할 때 손실을 알린다.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub hwpx_metadata: Option<Box<HwpxFieldMetadata>>,
+     /// CTRL_DATA에서 읽은 필드 이름 (누름틀 고치기에서 설정)
+     pub ctrl_data_name: Option<String>,
+     /// 메모 인덱스 (hwplib: memoIndex)
+@@ -799,7 +820,9 @@ pub struct Field {
+     /// 는 그 계약이 성립하지 않는 경로(HWPX 파싱 직후, 또는 API 로 새로 만든 필드)에서도
+     /// `Command` 외 나머지 named param 을 의미 있게 들고 있기 위한 근거 데이터다. 파서는
+     /// 두 필드를 같은 파스 1회에서 함께 채운다.
+-    pub raw_parameters_xml: Option<String>,
++    /// 적재 뒤에는 수정하지 않는 캐시이므로 capacity 없는 Box<str>로 보관한다.
++    /// metadata pointer를 추가해도 Field/Control의 기존 inline 크기를 유지한다.
++    pub raw_parameters_xml: Option<Box<str>>,
+     /// `<hp:parameters>` 트리의 파싱된(named) 표현 (#4396). 스펙(`ParameterList`)이 규정한
+     /// 5종 그대로 보존 — 의미 해석 없이 이름·타입·값만 옮긴다.
+     ///
+@@ -836,6 +859,18 @@ pub struct Field {
+ }
+ 
+ impl Field {
++    pub fn hwpx_z_order(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.z_order.as_deref()
++    }
++
++    pub fn hwpx_meta_tag_attribute(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.meta_tag_attribute.as_deref()
++    }
++
++    pub fn hwpx_meta_tag_text(&self) -> Option<&str> {
++        self.hwpx_metadata.as_ref()?.meta_tag_text.as_deref()
++    }
++
+     /// 누름틀(ClickHere) command에서 안내문(Direction) 텍스트를 추출한다.
+     ///
+     /// command 형식: "Clickhere:set:{len}:Direction:wstring:{n}:{text} HelpState:..."
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+index 1bbf03936a5901e3d2efd8ca18d641791506c96b..5f8f9aff170159c04ee3004cf4b7d50eed4b7fb9 100644
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -3787,6 +3787,24 @@ impl Paragraph {
+             }
+         };
+ 
++        // 넣기에서 새 글자 뒤로 가는 갭 슬롯 사이에 놓인 형광펜 표지는 자기 뒤의 슬롯 수를
++        // 지키며 함께 간다. 갭의 새 글자 앞쪽에 남는 표지는 그대로 두어, 새 글자가 표지의
++        // 범위 안에 남는다.
++        let slots_after = gap.len() - left;
++        let moved_marks: Vec<(usize, u32)> = match self.char_offsets.get(at).copied() {
++            Some(next) if deleted == 0 && inserted > 0 => (self.markpen_marks.iter().enumerate())
++                .filter_map(|(index, mark)| {
++                    let units = next.checked_sub(mark.utf16_pos?)?;
++                    let behind = (units / CTRL_CHAR_CODE_UNITS) as usize;
++                    (units > 0
++                        && units.is_multiple_of(CTRL_CHAR_CODE_UNITS)
++                        && behind < slots_after)
++                        .then_some((index, units))
++                })
++                .collect(),
++            _ => Vec::new(),
++        };
++
+         if deleted > 0 {
+             self.delete_text_at(at, deleted);
+         }
+@@ -3810,6 +3828,11 @@ impl Paragraph {
+             .map(|(ci, &p)| place(p, Slot::Control(ci)))
+             .collect();
+         self.rebuild_char_offsets(&moved);
++        if let Some(&next) = self.char_offsets.get(at + inserted) {
++            for (index, units) in moved_marks {
++                self.markpen_marks[index].utf16_pos = Some(next.saturating_sub(units));
++            }
++        }
+         deleted
+     }
+ 
+diff --git a/src/model/paragraph/control_source.rs b/src/model/paragraph/control_source.rs
+index b39f3ec9533faa862a05e2187ecfbf1add20d7d3..cd7f11f5396e16a510c23726bf8d4b3bfdb78fce 100644
+--- a/src/model/paragraph/control_source.rs
++++ b/src/model/paragraph/control_source.rs
+@@ -43,6 +43,24 @@ impl Paragraph {
+         (leading + closed) as u32
+     }
+ 
++    /// `at` 글자 앞 갭에서 `control_index` 번째 제어 뒤에 닫히는 누름틀 끝의 수.
++    fn matched_field_ends_after(&self, control_index: usize, at: usize) -> u32 {
++        self.field_ranges
++            .iter()
++            .filter(|range| {
++                range.end_char_idx == at
++                    && range.start_char_idx <= range.end_char_idx
++                    && matches!(
++                        self.controls.get(range.control_idx),
++                        Some(crate::model::control::Control::Field(_))
++                    )
++                    && range.control_idx.saturating_add(range.inner_slot_count) >= control_index
++                    && range.control_idx.saturating_add(range.inner_slot_count)
++                        < self.controls.len()
++            })
++            .count() as u32
++    }
++
+     pub(crate) fn control_source_positions(&self) -> Vec<ControlSourcePosition> {
+         match self.control_source_positions_with_storage(&crate::storage::Unbounded) {
+             Ok(value) => value,
+@@ -127,12 +145,24 @@ impl Paragraph {
+                 } else {
+                     0
+                 };
++                // 글자 앞 갭의 제어는 그 글자의 오프셋에서 거꾸로 센다. 같은 갭에서 이 제어보다
++                // 뒤에 닫히는 누름틀 끝(빈 누름틀, 값 뒤에 제어를 감싼 누름틀)만큼 더 앞에 있다.
++                let later_ends = if follows_text
++                    || single_unit_marker
++                    || (owns_char && index + 1 == group_end)
++                    || self.char_offsets.get(at).is_none()
++                {
++                    0
++                } else {
++                    self.matched_field_ends_after(index, at)
++                };
+                 storage.push(
+                     &mut result,
+                     ControlSourcePosition {
+                         char_index: at,
+-                        utf16: first
+-                            + ((index - group_start) as u32 + auxiliary) * CTRL_CHAR_CODE_UNITS,
++                        utf16: (first
++                            + ((index - group_start) as u32 + auxiliary) * CTRL_CHAR_CODE_UNITS)
++                            .saturating_sub(later_ends * CTRL_CHAR_CODE_UNITS),
+                         owns_char: index + 1 == group_end && (owns_char || single_unit_marker),
+                     },
+                 )?;
+diff --git a/src/parser/control.rs b/src/parser/control.rs
+index a37d338ca67c8ca230008e690b7678354a13db2b..2e3ffe2d530a03a6632c0807d62678182830276d 100644
+--- a/src/parser/control.rs
++++ b/src/parser/control.rs
+@@ -144,6 +144,7 @@ fn parse_field_control(ctrl_id: u32, ctrl_data: &[u8]) -> Control {
+         field_id,
+         ctrl_id,
+         instance_id: None,
++        hwpx_metadata: None,
+         // [#4896] HWP5 는 ctrl_id 자체가 종류라 원문 문자열이 없다 — 직렬화기가
+         // `tags::OWPML_EXTRA_FIELD_TYPES` 로 ctrl_id 에서 이름을 되찾는다.
+         raw_type: None,
+diff --git a/src/parser/hwpx/section.rs b/src/parser/hwpx/section.rs
+index 769632f77b765adb48f650119e1e0cede764c22d..0709ac6710840dc66351119fa0bb4e6eff124c18 100644
+--- a/src/parser/hwpx/section.rs
++++ b/src/parser/hwpx/section.rs
+@@ -5805,6 +5805,15 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
+                 }
+             }
+             b"name" => field_name = Some(attr_str(&attr)),
++            b"zorder" => {
++                f.hwpx_metadata.get_or_insert_with(Default::default).z_order =
++                    Some(attr_str(&attr));
++            }
++            b"metaTag" => {
++                f.hwpx_metadata
++                    .get_or_insert_with(Default::default)
++                    .meta_tag_attribute = Some(attr_str(&attr));
++            }
+             // [Task #852 Stage 2.5] HWP5 직렬화에 필요한 필드 메타
+             b"id" => {
+                 if let Ok(v) = attr_str(&attr).parse::<u32>() {
+@@ -6349,6 +6358,13 @@ fn parse_ctrl_field_begin(
+                 let local = local_name(cname.as_ref());
+                 if local == b"parameters" {
+                     parse_field_parameters(ce, reader, &mut f)?;
++                } else if local == b"metaTag" {
++                    if f.hwpx_meta_tag_text().is_some() {
++                        return Err(HwpxError::XmlError("fieldBegin: metaTag child 중복".into()));
++                    }
++                    f.hwpx_metadata
++                        .get_or_insert_with(Default::default)
++                        .meta_tag_text = Some(parse_field_meta_tag(reader)?);
+                 } else if local == b"subList" && f.field_type == FieldType::Memo {
+                     for attr in ce.attributes().flatten() {
+                         if attr.key.as_ref().as_bytes() == b"textDirection" {
+@@ -6364,6 +6380,14 @@ fn parse_ctrl_field_begin(
+                     skip_element(reader, &tag)?;
+                 }
+             }
++            Ok(Event::Empty(ref ce)) if local_name(ce.name().as_ref()) == b"metaTag" => {
++                if f.hwpx_meta_tag_text().is_some() {
++                    return Err(HwpxError::XmlError("fieldBegin: metaTag child 중복".into()));
++                }
++                f.hwpx_metadata
++                    .get_or_insert_with(Default::default)
++                    .meta_tag_text = Some(String::new());
++            }
+             Ok(Event::End(ref ee)) => {
+                 let eename = ee.name();
+                 if local_name(eename.as_ref()) == b"fieldBegin" {
+@@ -6379,6 +6403,38 @@ fn parse_ctrl_field_begin(
+     Ok(Control::Field(f))
+ }
+ 
++/// Core MetaTagType은 텍스트만 허용한다. entity·CDATA·공백은 같은 의미 값으로
++/// 보존하고 지원하지 않는 중첩 payload는 조용히 버리지 않는다.
++fn parse_field_meta_tag(reader: &mut Reader<&[u8]>) -> Result<String, HwpxError> {
++    let mut value = String::new();
++    let mut buf = Vec::new();
++    loop {
++        match reader.read_event_into(&mut buf) {
++            Ok(Event::Text(ref text)) => value.push_str(text.as_ref()),
++            Ok(Event::CData(ref text)) => value.push_str(text.as_ref()),
++            Ok(Event::GeneralRef(ref reference)) => {
++                value.push_str(&decode_xml_general_ref(reference))
++            }
++            Ok(Event::End(ref end)) if local_name(end.name().as_ref()) == b"metaTag" => {
++                return Ok(value)
++            }
++            Ok(Event::Start(_)) | Ok(Event::Empty(_)) => {
++                return Err(HwpxError::XmlError(
++                    "fieldBegin metaTag: 중첩 요소는 지원하지 않음".into(),
++                ))
++            }
++            Ok(Event::Eof) => {
++                return Err(HwpxError::XmlError(
++                    "fieldBegin metaTag: 닫는 태그 없음".into(),
++                ))
++            }
++            Err(error) => return Err(HwpxError::XmlError(format!("fieldBegin metaTag: {error}"))),
++            _ => {}
++        }
++        buf.clear();
++    }
++}
++
+ /// `<parameters>` 내부에서 Command 문자열 파라미터를 추출한다.
+ /// XML 텍스트/속성값 이스케이프 (#1391 parameters verbatim 재조립용).
+ fn escape_xml_text(s: &str) -> String {
+@@ -6724,7 +6780,7 @@ fn parse_field_parameters(
+         }
+         buf.clear();
+     }
+-    field.raw_parameters_xml = Some(raw);
++    field.raw_parameters_xml = Some(raw.into_boxed_str());
+     Ok(())
+ }
+ 
+diff --git a/src/renderer/layout/paragraph_layout.rs b/src/renderer/layout/paragraph_layout.rs
+index 210b79cac0590a68f41b636f90060953a0c726bc..540bc79eda93d9d43e2e1e2a9670d67c31b97d5d 100755
+--- a/src/renderer/layout/paragraph_layout.rs
++++ b/src/renderer/layout/paragraph_layout.rs
+@@ -28,7 +28,7 @@ use super::{
+     fill_background::ParagraphFillBand, CellContext, LayoutEngine, ParagraphVerticalSpacing,
+ };
+ use crate::model::bin_data::BinDataContent;
+-use crate::model::control::Control;
++use crate::model::control::{Control, CTRL_CHAR_CODE_UNITS};
+ use crate::model::paragraph::{LineSeg, MarkerHead, NumberingMarker, Paragraph};
+ 
+ /// 전체 조판 결과와 확정된 부분 컷은 서로 다른 소유 범위다.
+@@ -75,6 +75,129 @@ mod stored_textbox_frame;
+ mod stored_wrap_frame;
+ use stored_wrap_frame::full_width_line_box as stored_full_width_line_box;
+ mod tab_frame;
++
++struct MarkpenRange {
++    chars: std::ops::Range<usize>,
++    source: std::ops::Range<u32>,
++    color: u32,
++}
++
++/// TextRun.char_start에는 TAC 편집 슬롯도 포함될 수 있다. 배경에는 원문 scalar 범위를 쓴다.
++struct MarkpenTextSpan {
++    node_id: NodeId,
++    chars: std::ops::Range<usize>,
++    /// 글자겹침 payload는 Paragraph.text에 없고 원본의 8-unit 제어 슬롯을 차지한다.
++    control_source: Option<std::ops::Range<u32>>,
++}
++
++/// HWP5 range tag와 HWPX markpen 표지를 같은 원문 문자 축에 한 번 투영한다.
++/// 확장 제어 슬롯·surrogate pair는 char_offsets에서만 해석하며 paint에서 다시 세지 않는다.
++fn paragraph_markpen_ranges(para: &Paragraph) -> Vec<MarkpenRange> {
++    let ranges = para.effective_markpen_range_tags();
++    if !ranges.iter().any(|range| range.tag >> 24 == 2) {
++        return Vec::new();
++    }
++    let fallback_offsets;
++    let offsets = if para.char_offsets.len() == para.text.chars().count() {
++        &para.char_offsets
++    } else {
++        let mut position = 0;
++        fallback_offsets = para
++            .text
++            .chars()
++            .map(|character| {
++                let offset = position;
++                position += Paragraph::char_stream_len(character);
++                offset
++            })
++            .collect::<Vec<_>>();
++        &fallback_offsets
++    };
++    ranges
++        .into_iter()
++        .filter(|range| range.tag >> 24 == 2 && range.start < range.end)
++        .map(|range| {
++            let start = offsets.partition_point(|&offset| offset < range.start);
++            let end = offsets.partition_point(|&offset| offset < range.end);
++            MarkpenRange {
++                chars: start..end,
++                source: range.start..range.end,
++                color: range.tag & 0x00ff_ffff,
++            }
++        })
++        .collect()
++}
++
++/// 탭·필드 마커·TAC 분할이 확정한 실제 TextRun 원점과 backend replay 위치를 공유한다.
++fn paint_line_markpens(
++    tree: &mut PageLayoutContext,
++    line: &mut RenderNode,
++    ranges: &[MarkpenRange],
++    spans: &[MarkpenTextSpan],
++) {
++    if ranges.is_empty() || spans.is_empty() {
++        return;
++    }
++    let mut children = Vec::with_capacity(line.children.len() + spans.len());
++    for child in std::mem::take(&mut line.children) {
++        if let RenderNodeType::TextRun(run) = &child.node_type {
++            if let Ok(index) = spans.binary_search_by_key(&child.id, |span| span.node_id) {
++                let span = &spans[index];
++                let positions = run.replay_positions_for(run.display_or_text());
++                for range in ranges {
++                    let start = span.chars.start.max(range.chars.start);
++                    let end = span.chars.end.min(range.chars.end);
++                    let (left, right) = if let Some(source) = &span.control_source {
++                        // 제어 슬롯만 감싼 범위도 가시 payload 전체에 그린다. 앞뒤 일반
++                        // 본문에 빈 scalar 범위로 투영되었다고 버리면 HWP5 배경이 소실된다.
++                        if source.start >= range.source.end || range.source.start >= source.end {
++                            continue;
++                        }
++                        (0.0, child.bbox.width)
++                    } else if start >= end {
++                        continue;
++                    } else if run.char_overlap.is_some() {
++                        // 표시값 N자인 모델 1자 필드·글자겹침은 하나의 원자적 문자 상자다.
++                        (0.0, child.bbox.width)
++                    } else if span.chars.len() == positions.len().saturating_sub(1) {
++                        (
++                            positions[start - span.chars.start],
++                            positions[end - span.chars.start],
++                        )
++                    } else if span.chars.len() == 1 {
++                        (0.0, positions.last().copied().unwrap_or(0.0))
++                    } else {
++                        continue;
++                    };
++                    if right > left {
++                        children.push(RenderNode::new(
++                            tree.next_id(),
++                            RenderNodeType::Rectangle(RectangleNode::new(
++                                0.0,
++                                ShapeStyle {
++                                    fill_color: Some(range.color),
++                                    stroke_color: None,
++                                    stroke_width: 0.0,
++                                    ..Default::default()
++                                },
++                                None,
++                            )),
++                            BoundingBox::new(
++                                child.bbox.x + left,
++                                child.bbox.y,
++                                right - left,
++                                child.bbox.height,
++                            ),
++                        ));
++                    }
++                }
++            }
++        }
++        children.push(child);
++    }
++    line.children = children;
++}
++
+ /// 분배 정렬도 다음 글자가 없는 마지막 글리프의 실제 점유 끝을 기준으로 한다.
+ /// 마지막 개체 앞 공백과 표시/중첩/주석 제어가 소유한 폭은 일반 글자의 자간으로
+ /// 해석하지 않는다. 문자열의 논리 advance와 줄 소속은 그대로 보존한다.
+@@ -321,6 +444,7 @@ fn horizontal_shaping_initial_lane_preflight(
+         && composed.tab_extended.is_empty()
+         && para.controls.is_empty()
+         && para.range_tags.is_empty()
++        && para.markpen_marks.is_empty()
+         && para.field_ranges.is_empty()
+         && para.orphan_field_ends.is_empty()
+         && !para.text.chars().any(|character| {
+@@ -1513,6 +1637,7 @@ struct EquationTacLineVars {
+ /// [#2003] run 방출 루프의 줄-스코프 읽기 스칼라 묶음.
+ #[derive(Clone, Copy)]
+ struct RunEmitVars<'a> {
++    has_markpen: bool,
+     stored_tac_assignment: bool,
+     trailing_space_limit: usize,
+     natural_prefix_runs: usize,
+@@ -6636,6 +6761,7 @@ impl LayoutEngine {
+         let para = frame_paragraph.as_deref();
+         let mut y = y_start;
+         let end = end_line.min(composed.lines.len());
++        let markpen_ranges = para.map(paragraph_markpen_ranges).unwrap_or_default();
+         // [#4968 R4D-1] 한 문단의 모든 최종 emitted run이 같은 registry
+         // generation과 per-face parse cache를 소비한다.
+         let mut kerning_layout_session = self.exact_font_layout_session();
+@@ -9450,6 +9576,7 @@ impl LayoutEngine {
+             let mut pending_right_tab_render: Option<PendingTab> = None;
+             let mut pending_right_leader_digit_render = false;
+             let mut run_char_pos = comp_line.char_start;
++            let mut markpen_spans = Vec::new();
+             // 이미 삽입한 도형 마커 추적
+             let mut shape_marker_inserted = vec![false; shape_markers.len()];
+             // cross-run 탭 감지용 inline_tabs(composed.tab_extended) 커서 — Task #290
+@@ -9486,10 +9613,12 @@ impl LayoutEngine {
+                 &mut fn_marker_inserted,
+                 &mut shape_marker_inserted,
+                 &mut char_x_map,
++                &mut markpen_spans,
+                 para_topbottom_line_vpos_base,
+                 col_area,
+                 &mut kerning_layout_session,
+                 RunEmitVars {
++                    has_markpen: !markpen_ranges.is_empty(),
+                     stored_tac_assignment: stored_tac_assignment.is_some(),
+                     trailing_space_limit,
+                     natural_prefix_runs: leading_space_plan.natural_prefix_runs,
+@@ -9823,6 +9952,8 @@ impl LayoutEngine {
+                 }
+             }
+ 
++            paint_line_markpens(tree, &mut line_node, &markpen_ranges, &markpen_spans);
++
+             // An unused lane is structural exclusion metadata for another
+             // segment of this same physical row. It owns no text node; retain
+             // the row's metrics/advance below. A wholly empty row still owns
+@@ -10354,6 +10485,7 @@ impl LayoutEngine {
+         fn_marker_inserted: &mut [bool],
+         shape_marker_inserted: &mut [bool],
+         char_x_map: &mut Vec<(usize, f64)>,
++        markpen_spans: &mut Vec<MarkpenTextSpan>,
+         para_topbottom_line_vpos_base: Option<(i32, f64)>,
+         col_area: &LayoutRect,
+         kerning_layout_session: &mut KerningLayoutSession<'_>,
+@@ -10361,6 +10493,7 @@ impl LayoutEngine {
+         st: RunEmitState,
+     ) -> RunEmitState {
+         let RunEmitVars {
++            has_markpen,
+             stored_tac_assignment,
+             trailing_space_limit,
+             natural_prefix_runs,
+@@ -10469,6 +10602,15 @@ impl LayoutEngine {
+             }
+             counts
+         };
++        // Composed의 글자겹침 런은 편집 축에서는 한 칸이나 원문 scalar는 아니다.
++        // 배경의 source 위치는 그것을 세지 않으며, 해당 제어의 원본 슬롯만 별도로 보존한다.
++        let mut markpen_text_pos = comp_line.char_start;
++        let markpen_control_sources = if has_markpen {
++            para.map(Paragraph::control_utf16_positions)
++                .unwrap_or_default()
++        } else {
++            Vec::new()
++        };
+         // 앞선 줄의 겹침 개수만 한 번 건너뛰고 control 순서대로 소비한다.
+         let prior_overlaps = composed.lines[..line_idx]
+             .iter()
+@@ -10488,6 +10630,12 @@ impl LayoutEngine {
+             } else {
+                 None
+             };
++            // 글자겹침 글은 Paragraph.text에 없고 자기 제어의 8유닛 슬롯에 있다.
++            let markpen_control_source = overlap_control_index
++                .and_then(|index| markpen_control_sources.get(index))
++                .map(|&start| start..start + CTRL_CHAR_CODE_UNITS);
++            let record_markpen =
++                has_markpen && (!run.inserted_control_text || markpen_control_source.is_some());
+             // 조판부호: 이 run 시작 위치 이전의 도형 마커를 먼저 삽입
+             for (smi, marker) in shape_markers.iter().enumerate() {
+                 if !shape_marker_inserted[smi] && marker.text_position <= run_char_pos {
+@@ -11040,72 +11188,6 @@ impl LayoutEngine {
+                         ));
+                 }
+ 
+-                // 형광펜 배경 사각형 (RangeTag type=2)
+-                if let Some(p) = para {
+-                    if !p.range_tags.is_empty() {
+-                        let char_w = if run_char_count > 0 {
+-                            run_w / run_char_count as f64
+-                        } else {
+-                            0.0
+-                        };
+-                        for rt in &p.range_tags {
+-                            let rt_type = (rt.tag >> 24) & 0xFF;
+-                            if rt_type != 2 {
+-                                continue;
+-                            }
+-                            let rt_start = rt.start as usize;
+-                            let rt_end = rt.end as usize;
+-                            // run과 RangeTag가 겹치는 문자 범위
+-                            let overlap_start = rt_start.max(run_char_pos);
+-                            let overlap_end = rt_end.min(run_char_end);
+-                            if overlap_start >= overlap_end {
+-                                continue;
+-                            }
+-                            let hl_color = rt.tag & 0x00FFFFFF;
+-                            let relative_start = overlap_start - run_char_pos;
+-                            let relative_end = overlap_end - run_char_pos;
+-                            let exact_range = layout_positions.as_deref().and_then(|positions| {
+-                                if positions.len() != run.text.chars().count().saturating_add(1) {
+-                                    return None;
+-                                }
+-                                Some((
+-                                    *positions.get(relative_start)?,
+-                                    *positions.get(relative_end)?,
+-                                ))
+-                            });
+-                            let (hl_x, hl_w) = if let Some((start, end)) = exact_range {
+-                                (x + start, end - start)
+-                            } else {
+-                                (
+-                                    run_x + relative_start as f64 * char_w,
+-                                    (relative_end - relative_start) as f64 * char_w,
+-                                )
+-                            };
+-                            let rect_id = tree.next_id();
+-                            let rect_node = RenderNode::new(
+-                                rect_id,
+-                                RenderNodeType::Rectangle(RectangleNode::new(
+-                                    0.0,
+-                                    ShapeStyle {
+-                                        fill_color: Some(hl_color),
+-                                        stroke_color: None,
+-                                        stroke_width: 0.0,
+-                                        ..Default::default()
+-                                    },
+-                                    None,
+-                                )),
+-                                BoundingBox::new(hl_x, text_y, hl_w, line_height),
+-                            )
+-                            // RangeTag markpen is an editing annotation, unlike
+-                            // the character's shade/border-fill background above.
+-                            // Keep it in the source and interactive tree; the
+-                            // shared profile filter omits it from Print/HQ.
+-                            .with_editor_only();
+-                            line_node.children.push(rect_node);
+-                        }
+-                    }
+-                }
+-
+                 let mut fn_split_extra = 0.0f64; // 각주 마커 삽입으로 인한 추가 폭
+                 let mut emitted_text_width = full_width;
+                 {
+@@ -11113,6 +11195,13 @@ impl LayoutEngine {
+                         // 각주 없음: 기존 방식으로 전체 TextRun 생성
+                         let run_x = x;
+                         let run_id = reserved_shaping_run_id.unwrap_or_else(|| tree.next_id());
++                        if record_markpen {
++                            markpen_spans.push(MarkpenTextSpan {
++                                node_id: run_id,
++                                chars: markpen_text_pos..markpen_text_pos + run_char_count,
++                                control_source: markpen_control_source.clone(),
++                            });
++                        }
+                         let run_node = RenderNode::new(
+                             run_id,
+                             RenderNodeType::TextRun(TextRunNode {
+@@ -11192,6 +11281,14 @@ impl LayoutEngine {
+                                         )
+                                     };
+                                 let seg_id = tree.next_id();
++                                if record_markpen {
++                                    markpen_spans.push(MarkpenTextSpan {
++                                        node_id: seg_id,
++                                        chars: (markpen_text_pos + seg_start)
++                                            ..(markpen_text_pos + rel_pos),
++                                        control_source: markpen_control_source.clone(),
++                                    });
++                                }
+                                 let seg_node = RenderNode::new(
+                                     seg_id,
+                                     RenderNodeType::TextRun(TextRunNode {
+@@ -11318,6 +11415,14 @@ impl LayoutEngine {
+                                 )
+                             };
+                             let seg_id = tree.next_id();
++                            if record_markpen {
++                                markpen_spans.push(MarkpenTextSpan {
++                                    node_id: seg_id,
++                                    chars: (markpen_text_pos + seg_start)
++                                        ..(markpen_text_pos + run_char_count),
++                                    control_source: markpen_control_source.clone(),
++                                });
++                            }
+                             let seg_node = RenderNode::new(
+                                 seg_id,
+                                 RenderNodeType::TextRun(TextRunNode {
+@@ -11485,6 +11590,14 @@ impl LayoutEngine {
+                         let seg_char_count = tac_rel - seg_start;
+                         {
+                             let sub_run_id = tree.next_id();
++                            if record_markpen {
++                                markpen_spans.push(MarkpenTextSpan {
++                                    node_id: sub_run_id,
++                                    chars: (markpen_text_pos + seg_start)
++                                        ..(markpen_text_pos + tac_rel),
++                                    control_source: markpen_control_source.clone(),
++                                });
++                            }
+                             let sub_run_node = RenderNode::new(
+                                 sub_run_id,
+                                 RenderNodeType::TextRun(TextRunNode {
+@@ -12101,6 +12214,14 @@ impl LayoutEngine {
+                     );
+                     {
+                         let sub_run_id = tree.next_id();
++                        if record_markpen {
++                            markpen_spans.push(MarkpenTextSpan {
++                                node_id: sub_run_id,
++                                chars: (markpen_text_pos + seg_start)
++                                    ..(markpen_text_pos + run_char_count),
++                                control_source: markpen_control_source.clone(),
++                            });
++                        }
+                         let sub_run_node = RenderNode::new(
+                             sub_run_id,
+                             RenderNodeType::TextRun(TextRunNode {
+@@ -12172,6 +12293,9 @@ impl LayoutEngine {
+ 
+             char_offset += run_char_count;
+             run_char_pos = run_char_end;
++            if !run.inserted_control_text {
++                markpen_text_pos += run.text.chars().count();
++            }
+             inline_tab_cursor_render += run.text.chars().filter(|c| *c == '\t').count();
+             // 필드 마커는 원문 축을 쓰므로 방출한 주석·TAC 논리 칸을 제외한다.
+             char_x_map.push((char_offset - emitted_inline_slots, x));
+diff --git a/src/renderer/layout/table_cell_content.rs b/src/renderer/layout/table_cell_content.rs
+index 03444dcb539ee25c888fe9984eff2244dee661ec..c2c33af50abcd7382354b1cb7c10e8bfcff569b0 100644
+--- a/src/renderer/layout/table_cell_content.rs
++++ b/src/renderer/layout/table_cell_content.rs
+@@ -327,6 +327,7 @@ impl LayoutEngine {
+                 || chars.is_empty()
+                 || !paragraphs[0].controls.is_empty()
+                 || !paragraphs[0].range_tags.is_empty()
++                || !paragraphs[0].markpen_marks.is_empty()
+             {
+                 return None;
+             }
+diff --git a/src/serializer/control.rs b/src/serializer/control.rs
+index 8d7b58fe5a11895545034892bdb7b9fb5538936e..17a9223e590c0e8a82799ef0dafa0eef9a00b4f9 100644
+--- a/src/serializer/control.rs
++++ b/src/serializer/control.rs
+@@ -391,23 +391,37 @@ fn plain_control_payload(payload: ControlPayload<'_>) -> Vec<u8> {
+ /// [#4396] `field.parameters`(HWPX `<hp:parameters>` 트리) 중 HWP5 로 옮길 자리가 없는
+ /// 항목이 있으면 경고 문자열을 만든다. `command`(CTRL_HEADER 의 command)와
+ /// `Number`(memo_index)는 이미 HWP5 쪽 슬롯이 있으므로 손실이 아니다 — 그 둘을 뺀
+-/// 나머지가 하나라도 있으면 `Some`.
++/// 나머지 또는 대응 슬롯 없는 HWPX zorder/metaTag가 있으면 `Some`.
++/// metadata 값은 출력하지 않고 속성/요소 이름만 경고한다.
+ ///
+ /// 순수 판정 함수로 분리해 단위 테스트가 실제 stderr 를 가로채지 않고도 이 조건을
+ /// 검증할 수 있게 한다. 호출부(`serialize_control`)가 실제 경고를 `eprintln!` 한다.
+ fn field_parameter_loss_warning(field: &Field) -> Option<String> {
+-    let lost: Vec<String> = field
++    let mut lost: Vec<String> = field
+         .parameters
+         .items
+         .iter()
+         .filter(|p| !matches!(parameter_name(p), Some("Command") | Some("Number")))
+         .map(|p| parameter_name(p).unwrap_or("<이름 없음>").to_string())
+         .collect();
++    // HWPX 전용 metadata를 임의의 HWP5 슬롯으로 재해석하지 않는다.
++    for (name, present) in [
++        ("fieldBegin@zorder", field.hwpx_z_order().is_some()),
++        (
++            "fieldBegin@metaTag",
++            field.hwpx_meta_tag_attribute().is_some(),
++        ),
++        ("fieldBegin/metaTag", field.hwpx_meta_tag_text().is_some()),
++    ] {
++        if present {
++            lost.push(name.to_string());
++        }
++    }
+     if lost.is_empty() {
+         return None;
+     }
+     Some(format!(
+-        "필드({:?}) 파라미터 {}개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): {}",
++        "필드({:?}) 파라미터/메타데이터 {}개 손실 — HWP5 CTRL_DATA에 규정된 슬롯 없음(#4396): {}",
+         field.field_type,
+         lost.len(),
+         lost.join(", ")
+diff --git a/src/serializer/hwpx/field.rs b/src/serializer/hwpx/field.rs
+index 11cda4a3a6144ab1c3acf9629c7732b159749f4a..ccc0b45b75b871b9b33f0940256143c1edcdb3bb 100644
+--- a/src/serializer/hwpx/field.rs
++++ b/src/serializer/hwpx/field.rs
+@@ -11,6 +11,7 @@
+ 
+ use std::io::Write;
+ 
++use quick_xml::events::{BytesStart, BytesText, Event};
+ use quick_xml::Writer;
+ 
+ use crate::model::control::{Bookmark, Field, FieldType, Hyperlink};
+@@ -41,25 +42,26 @@ pub fn field_begin_open_tag(field: &Field) -> String {
+     let name = xml_escape_attr(field.ctrl_data_name.as_deref().unwrap_or(""));
+     // [#task-m100] 원본 `fieldid` 속성 보존 — id 와 별개 값일 수 있어(#1512) 생략하면
+     // 왕복 시 영구 손실된다. 없으면(None) 속성 자체를 생략(#1391 자기닫힘 태그 호환).
+-    match field.instance_id {
+-        Some(fieldid) => format!(
+-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}" fieldid="{}""#,
+-            id_str,
+-            ft,
+-            name,
+-            bool01(field.is_editable_in_form()),
+-            bool01(field.is_dirty()),
+-            fieldid,
+-        ),
+-        None => format!(
+-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}""#,
+-            id_str,
+-            ft,
+-            name,
+-            bool01(field.is_editable_in_form()),
+-            bool01(field.is_dirty()),
+-        ),
++    let mut out = format!(
++        r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}""#,
++        id_str,
++        xml_escape_attr(ft),
++        name,
++        bool01(field.is_editable_in_form()),
++        bool01(field.is_dirty()),
++    );
++    if let Some(fieldid) = field.instance_id {
++        out.push_str(&format!(r#" fieldid="{fieldid}""#));
++    }
++    for (name, value) in [
++        ("zorder", field.hwpx_z_order()),
++        ("metaTag", field.hwpx_meta_tag_attribute()),
++    ] {
++        if let Some(value) = value {
++            out.push_str(&format!(r#" {name}="{}""#, xml_escape_attr(value)));
++        }
+     }
++    out
+ }
+ 
+ fn xml_escape_attr(s: &str) -> String {
+@@ -70,41 +72,36 @@ fn xml_escape_attr(s: &str) -> String {
+         .replace('<', "&lt;")
+         .replace('>', "&gt;")
+         .replace('"', "&quot;")
++        .replace('\t', "&#9;")
++        .replace('\n', "&#10;")
++        .replace('\r', "&#13;")
++}
++
++/// parameters·subList 뒤에 놓는 정식 metaTag child. 빈 요소의 존재도 보존한다.
++pub fn field_meta_tag_xml(field: &Field) -> Option<String> {
++    field
++        .hwpx_meta_tag_text()
++        .map(|value| format!("<hp:metaTag>{}</hp:metaTag>", xml_escape_attr(value)))
+ }
+ 
+-/// `<hp:fieldBegin>` — 필드 시작 마커 (자식 없는 경우 자기닫힘).
++/// `<hp:fieldBegin>` — 필드 시작 마커. metaTag child가 없으면 자기닫힘이다.
+ ///
+ /// HWPX 필드는 텍스트 흐름 안에서 `<hp:fieldBegin>` ~ 텍스트 ~ `<hp:fieldEnd>` 쌍으로 표현된다.
+ pub fn write_field_begin<W: Write>(w: &mut Writer<W>, field: &Field) -> Result<(), SerializeError> {
+-    let id_str = field.field_id.to_string();
+-    let ft = field_type_attr(field);
+-    let fieldid_str = field.instance_id.map(|v| v.to_string());
+-    let editable_str = bool01(field.is_editable_in_form());
+-    let dirty_str = bool01(field.is_dirty());
+-    match &fieldid_str {
+-        Some(fieldid_str) => empty_tag(
+-            w,
+-            "hp:fieldBegin",
+-            &[
+-                ("id", &id_str),
+-                ("type", ft),
+-                ("name", field.ctrl_data_name.as_deref().unwrap_or("")),
+-                ("editable", editable_str),
+-                ("dirty", dirty_str),
+-                ("fieldid", fieldid_str),
+-            ],
+-        ),
+-        None => empty_tag(
+-            w,
+-            "hp:fieldBegin",
+-            &[
+-                ("id", &id_str),
+-                ("type", ft),
+-                ("name", field.ctrl_data_name.as_deref().unwrap_or("")),
+-                ("editable", editable_str),
+-                ("dirty", dirty_str),
+-            ],
+-        ),
++    let tag = field_begin_open_tag(field);
++    // 공통 여는 태그가 escape 권위다. from_content로 이미 escape한 값을 재사용한다.
++    let element = BytesStart::from_content(&tag[1..], "hp:fieldBegin".len());
++    if let Some(value) = field.hwpx_meta_tag_text() {
++        w.write_event(Event::Start(element))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))?;
++        start_tag(w, "hp:metaTag")?;
++        w.write_event(Event::Text(BytesText::from_escaped(xml_escape_attr(value))))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))?;
++        end_tag(w, "hp:metaTag")?;
++        end_tag(w, "hp:fieldBegin")
++    } else {
++        w.write_event(Event::Empty(element))
++            .map_err(|error| SerializeError::XmlError(error.to_string()))
+     }
+ }
+ 
+diff --git a/src/serializer/hwpx/section.rs b/src/serializer/hwpx/section.rs
+index 46a83b1d03e8db29931e7cb6d5c723a592916383..a6b1fc6163c9aa5af4940ca5fd8cab4877cb787a 100644
+--- a/src/serializer/hwpx/section.rs
++++ b/src/serializer/hwpx/section.rs
+@@ -2259,6 +2259,25 @@ struct PositionedMarkpens<'a> {
+ }
+ 
+ impl PositionedMarkpens<'_> {
++    fn close_field_with_storage<S: crate::storage::Storage>(
++        &mut self,
++        position: u32,
++        splitter: &mut RunSplitter,
++        text: &mut String,
++        para: &Paragraph,
++        cursor: &mut InlineCursor<'_>,
++        field: &FieldRange,
++        storage: &S,
++    ) -> Result<u32, SerializeError>
++    where
++        S::Error: std::fmt::Display,
++    {
++        // A zero-width mark at the control's end belongs before fieldEnd's
++        // eight-unit slot, just as it does before an ordinary control slot.
++        self.flush_with_storage(position, splitter, text, para, cursor, storage)?;
++        emit_field_end_at_with_storage(splitter, para, field, position, storage)
++    }
++
+     fn flush(
+         &mut self,
+         position: u32,
+@@ -2672,11 +2691,13 @@ where
+                     && fr.start_char_idx == fr.end_char_idx
+                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
+                 {
+-                    let guide_units = emit_field_end_at_with_storage(
++                    let guide_units = markpens.close_field_with_storage(
++                        expected_utf16_pos,
+                         &mut splitter,
++                        &mut text_buf,
+                         para,
++                        &mut cursor,
+                         fr,
+-                        expected_utf16_pos,
+                         storage,
+                     )?;
+                     expected_utf16_pos = expected_utf16_pos
+@@ -2811,15 +2832,16 @@ where
+             // 찍는다(G-순수증식). `inner_slot_count` 가 0 이면 종전과 동일하다.
+             for (i, fr) in para.field_ranges.iter().enumerate() {
+                 if !field_end_emitted[i]
+-                    && fr.start_char_idx == fr.end_char_idx
+                     && fr.end_char_idx == idx
+                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
+                 {
+-                    let guide_units = emit_field_end_at_with_storage(
++                    let guide_units = markpens.close_field_with_storage(
++                        expected_utf16_pos,
+                         &mut splitter,
++                        &mut text_buf,
+                         para,
++                        &mut cursor,
+                         fr,
+-                        expected_utf16_pos,
+                         storage,
+                     )?;
+                     expected_utf16_pos = expected_utf16_pos
+@@ -2902,11 +2924,13 @@ where
+                     &mut cursor,
+                     storage,
+                 )?;
+-                let guide_units = emit_field_end_at_with_storage(
++                let guide_units = markpens.close_field_with_storage(
++                    expected_utf16_pos,
+                     &mut splitter,
++                    &mut text_buf,
+                     para,
++                    &mut cursor,
+                     fr,
+-                    expected_utf16_pos,
+                     storage,
+                 )?;
+                 expected_utf16_pos = expected_utf16_pos
+@@ -3002,6 +3026,9 @@ where
+             if fr.end_char_idx == next_idx
+                 && !field_end_emitted[i]
+                 && fr.start_char_idx < fr.end_char_idx
++                && !slot_ctrl_indices
++                    .get(slot_idx)
++                    .is_some_and(|&ci| ci <= fr.control_idx + fr.inner_slot_count)
+             {
+                 flush_text_fragment_with_storage(
+                     &mut splitter.content,
+@@ -3010,11 +3037,13 @@ where
+                     &mut cursor,
+                     storage,
+                 )?;
+-                let guide_units = emit_field_end_at_with_storage(
++                let guide_units = markpens.close_field_with_storage(
++                    expected_utf16_pos,
+                     &mut splitter,
++                    &mut text_buf,
+                     para,
++                    &mut cursor,
+                     fr,
+-                    expected_utf16_pos,
+                     storage,
+                 )?;
+                 // [#1407] fieldEnd 는 8유닛 슬롯을 소비한다. expected 를 +8 진행하지
+@@ -3051,16 +3080,19 @@ where
+     // 동일 규칙으로 처리 — #1407).
+     for (i, fr) in para.field_ranges.iter().enumerate() {
+         if !field_end_emitted[i] {
+-            let begin_slot_pending = fr.start_char_idx == fr.end_char_idx
+-                && slot_ctrl_indices[slot_idx..].contains(&fr.control_idx);
+-            if begin_slot_pending {
++            let inner_slot_pending = slot_ctrl_indices
++                .get(slot_idx)
++                .is_some_and(|&ci| ci <= fr.control_idx + fr.inner_slot_count);
++            if inner_slot_pending {
+                 continue;
+             }
+-            let guide_units = emit_field_end_at_with_storage(
++            let guide_units = markpens.close_field_with_storage(
++                expected_utf16_pos,
+                 &mut splitter,
++                &mut text_buf,
+                 para,
++                &mut cursor,
+                 fr,
+-                expected_utf16_pos,
+                 storage,
+             )?;
+             expected_utf16_pos = expected_utf16_pos
+@@ -3114,15 +3146,14 @@ where
+         // 직후에 닫으면 개체가 밖으로 밀려 빈 누름틀이 되고, 한글이 안내문을 본문에
+         // 찍는다(G-순수증식 16경로).
+         for (i, fr) in para.field_ranges.iter().enumerate() {
+-            if !field_end_emitted[i]
+-                && fr.start_char_idx == fr.end_char_idx
+-                && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
+-            {
+-                let guide_units = emit_field_end_at_with_storage(
++            if !field_end_emitted[i] && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx {
++                let guide_units = markpens.close_field_with_storage(
++                    expected_utf16_pos,
+                     &mut splitter,
++                    &mut text_buf,
+                     para,
++                    &mut cursor,
+                     fr,
+-                    expected_utf16_pos,
+                     storage,
+                 )?;
+                 expected_utf16_pos = expected_utf16_pos
+@@ -3135,11 +3166,13 @@ where
+     // [Task #1893] 방어: 지연분이 슬롯 루프에서 매칭되지 못했으면 말미에 방출(종전 동작).
+     for (i, fr) in para.field_ranges.iter().enumerate() {
+         if !field_end_emitted[i] {
+-            let guide_units = emit_field_end_at_with_storage(
++            let guide_units = markpens.close_field_with_storage(
++                expected_utf16_pos,
+                 &mut splitter,
++                &mut text_buf,
+                 para,
++                &mut cursor,
+                 fr,
+-                expected_utf16_pos,
+                 storage,
+             )?;
+             expected_utf16_pos = expected_utf16_pos
+@@ -3592,6 +3625,9 @@ where
+                     .map_err(xml_error)?;
+                 storage.push_char(out, '>').map_err(xml_error)?;
+                 storage.push_str(out, &memo_children).map_err(xml_error)?;
++                if let Some(meta) = super::field::field_meta_tag_xml(f) {
++                    storage.push_str(out, &meta).map_err(xml_error)?;
++                }
+                 storage
+                     .push_str(out, "</hp:fieldBegin>")
+                     .map_err(xml_error)?;
+@@ -3602,7 +3638,8 @@ where
+             let has_params = f.raw_parameters_xml.is_some() || generated_params.is_some();
+             let has_memo = f.field_type == crate::model::control::FieldType::Memo
+                 && !f.memo_paragraphs.is_empty();
+-            if has_params || has_memo {
++            let meta = super::field::field_meta_tag_xml(f);
++            if has_params || has_memo || meta.is_some() {
+                 // [#1391] 자식(parameters / memo subList)이 있으면 start/end 태그.
+                 storage
+                     .push_str(out, &super::field::field_begin_open_tag(f))
+@@ -3651,6 +3688,9 @@ where
+                     }
+                     storage.push_str(out, "</hp:subList>").map_err(xml_error)?;
+                 }
++                if let Some(meta) = meta {
++                    storage.push_str(out, &meta).map_err(xml_error)?;
++                }
+                 storage
+                     .push_str(out, "</hp:fieldBegin>")
+                     .map_err(xml_error)?;
+@@ -7620,7 +7660,7 @@ mod tests {
+         f.field_type = FieldType::Memo;
+         f.field_id = 7;
+         f.raw_parameters_xml =
+-            Some(r#"<hp:parameters cnt="1" name=""><hp:stringParam name="ID">memo1</hp:stringParam></hp:parameters>"#.to_string());
++            Some(r#"<hp:parameters cnt="1" name=""><hp:stringParam name="ID">memo1</hp:stringParam></hp:parameters>"#.into());
+         let mut memo_para = Paragraph::default();
+         memo_para.text = "메모 본문".to_string();
+         f.memo_paragraphs.push(memo_para);

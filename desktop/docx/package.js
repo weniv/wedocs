@@ -98,6 +98,7 @@ export class DocxDocument {
   constructor() {
     this.files = new Map();
     this.parts = new Map(); // 읽어 둔 XML: 경로 → parseXml 결과 (저장할 때 다시 쓴다)
+    this.peeked = new Map(); // 보이려고만 읽은 XML (다시 쓰지 않는다)
     this.documentPath = "word/document.xml";
     this.binData = new Map();
     this.header = null;
@@ -173,6 +174,21 @@ export class DocxDocument {
     return xml;
   }
 
+  /**
+   * 화면에 보이려고만 읽는 XML (머리글·바닥글·각주·설정). part()와 달리 저장할 때 다시 쓰지 않아 원래 바이트가 그대로 남고,
+   * 망가진 파일이면 null을 준다 (보이지 않을 뿐 문서는 열린다)
+   */
+  peek(path) {
+    if (this.parts.has(path)) return this.parts.get(path);
+    if (!this.peeked.has(path)) {
+      let xml = null;
+      try { xml = this.files.has(path) ? parseXml(readText(this.files.get(path))) : null; } catch { /* 보이지 않게 둔다 */ }
+      this.peeked.set(path, xml);
+    }
+    return this.peeked.get(path);
+  }
+  peekRelated(kind) { return this.peek(this.relatedPath(REL_TYPES[kind])); }
+
   /** 새 XML 파일을 넣는다 (저장할 때 쓴다) */
   setPart(path, xml) {
     this.parts.set(path, xml);
@@ -209,6 +225,13 @@ export class DocxDocument {
   /** 본문 관계 id의 대상 */
   relation(id) {
     return this.relations().find((rel) => rel.id === id) || null;
+  }
+
+  /** 머리글·바닥글처럼 그림 관계를 따로 가진 파일의 그림 (binary·binData만 있는 읽기용 문서) */
+  imagesOf(partPath) {
+    const binData = new Map();
+    for (const rel of this.#relsOf(partPath)) if (rel.type === REL_TYPES.image && !rel.external) binData.set(rel.id, { path: rel.path, mediaType: this.#mediaTypeOf(rel.path) });
+    return { binData, binary: (id) => this.files.get(binData.get(id)?.path) || null };
   }
 
   /** 본문 관계 중 그 종류의 첫 대상 경로 */

@@ -1,0 +1,1653 @@
+diff --git a/src/diagnostics/ir_field_sweep.rs b/src/diagnostics/ir_field_sweep.rs
+index 513303a..0b3628b 100644
+--- a/src/diagnostics/ir_field_sweep.rs
++++ b/src/diagnostics/ir_field_sweep.rs
+@@ -673,6 +673,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
+         cell_format_vpos_dirty: _,
+         cell_vpos_reset: _,
+         stored_flow_shifted: _,
++        edited_frame_end: _,
+         cell_lines_edited: _,
+         created_table_cell: _,
+         // 행 메트릭의 출처와 계산한 번호는 직렬화 원문에 없는 파생값이다.
+diff --git a/src/document_core/commands/delete_fragment.rs b/src/document_core/commands/delete_fragment.rs
+index 429b7aa..cb57eae 100644
+--- a/src/document_core/commands/delete_fragment.rs
++++ b/src/document_core/commands/delete_fragment.rs
+@@ -42,6 +42,9 @@ struct TailLineFrame {
+     lines: Vec<LineSeg>,
+     source_origins: Option<Vec<i32>>,
+     first_origin: Option<i32>,
++    // [wedocs] 편집이 남기는 쪽 경계 표시. 되돌리지 않으면 저장할 때 원본 줄 자리를 다시 적는다.
++    shifted: bool,
++    frame_end: Option<i32>,
+ }
+ 
+ /// 선택 삭제 1회분의 복원 조각.
+@@ -116,6 +119,8 @@ impl DocumentCore {
+                 lines: p.line_segs.clone(),
+                 source_origins: p.source_line_seg_vertical_pos.clone(),
+                 first_origin: p.layout_stored_first_origin,
++                shifted: p.stored_flow_shifted,
++                frame_end: p.edited_frame_end,
+             })
+             .collect();
+         let fragment = DeleteFragment {
+@@ -198,6 +203,8 @@ impl DocumentCore {
+                 paragraph.line_segs = frame.lines.clone();
+                 paragraph.source_line_seg_vertical_pos = frame.source_origins.clone();
+                 paragraph.layout_stored_first_origin = frame.first_origin;
++                paragraph.stored_flow_shifted = frame.shifted;
++                paragraph.edited_frame_end = frame.frame_end;
+             }
+         }
+ 
+diff --git a/src/document_core/commands/document.rs b/src/document_core/commands/document.rs
+index 75bff00..c7e09a5 100644
+--- a/src/document_core/commands/document.rs
++++ b/src/document_core/commands/document.rs
+@@ -3279,6 +3279,7 @@ impl DocumentCore {
+             super::header_footer_ops::has_header_footer_field_markers(&self.document);
+         if !grows_tables
+             && page_starts.is_empty()
++            && !self.has_edited_page_frames()
+             && nested_starts.is_empty()
+             && self.render_normalization.text_reflowed_tables.is_empty()
+             && cache_updates.is_empty()
+@@ -3298,7 +3299,7 @@ impl DocumentCore {
+         // 그림 참조 번호가 남는다. 뒤의 단계는 줄·높이만 고친다.
+         self.prune_edit_orphaned_bin_data(&mut snapshot, true);
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+-        self.write_page_starts(&mut snapshot, &page_starts);
++        self.write_edited_page_frames(&mut snapshot, &page_starts);
+         Self::write_nested_row_page_starts(&mut snapshot, &nested_starts);
+         self.writeback_reflowed_table_frames(&mut snapshot);
+         // [#9871] 머리말/꼬리말 필드 마커도 adapter 저장(`try_prepare_hwp_export_snapshot`)과
+@@ -3763,7 +3764,7 @@ impl DocumentCore {
+         let cache_updates = self.managed_line_cache_updates_with_storage(storage)?;
+         Self::apply_managed_line_cache_updates(&mut snapshot, cache_updates);
+         grown_table_heights::apply_grown_table_heights(&mut snapshot, &grown_tables);
+-        self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
++        self.write_edited_page_frames(&mut snapshot, &self.shifted_page_starts());
+         Self::write_nested_row_page_starts(
+             &mut snapshot,
+             &self.nested_row_page_starts_with_storage(storage)?,
+@@ -3995,7 +3996,7 @@ impl DocumentCore {
+             let mut doc = self.document.clone();
+             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
+             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+-            self.write_page_starts(&mut doc, &page_starts);
++            self.write_edited_page_frames(&mut doc, &page_starts);
+             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
+             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
+                 &mut doc,
+@@ -4032,7 +4033,7 @@ impl DocumentCore {
+             let mut doc = self.document.clone();
+             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
+             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+-            self.write_page_starts(&mut doc, &page_starts);
++            self.write_edited_page_frames(&mut doc, &page_starts);
+             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
+             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
+                 &mut doc,
+@@ -4053,6 +4054,7 @@ impl DocumentCore {
+             Cow::Owned(doc)
+         } else if grows_tables
+             || !page_starts.is_empty()
++            || self.has_edited_page_frames()
+             || !nested_starts.is_empty()
+             || !cache_updates.is_empty()
+             || !self.render_normalization.text_reflowed_tables.is_empty()
+@@ -4060,7 +4062,7 @@ impl DocumentCore {
+             let mut doc = self.document.clone();
+             Self::apply_managed_line_cache_updates(&mut doc, cache_updates);
+             grown_table_heights::apply_grown_table_heights(&mut doc, &grown_tables);
+-            self.write_page_starts(&mut doc, &page_starts);
++            self.write_edited_page_frames(&mut doc, &page_starts);
+             Self::write_nested_row_page_starts(&mut doc, &nested_starts);
+             let Ok(()) = self.writeback_reflowed_table_frames_with_storage(
+                 &mut doc,
+diff --git a/src/document_core/edited_page_frames.rs b/src/document_core/edited_page_frames.rs
+new file mode 100644
+index 0000000..bb92a8d
+--- /dev/null
++++ b/src/document_core/edited_page_frames.rs
+@@ -0,0 +1,538 @@
++//! [wedocs] 편집으로 낡은 저장 쪽 경계를 저장 사본에서 지금 쪽 나눔에 맞춰 다시 적는다.
++//!
++//! 저장 줄의 vpos 는 쪽마다 0 부근으로 되감긴다. 앞에 글을 넣거나 지우면 그 되감김은 더는 쪽의
++//! 첫 줄이 아니다. 화면의 쪽 나누기는 [`Paragraph::edited_frame_end`] 로 낡은 경계를 가려내지만
++//! 이 표시는 파일에 남지 않는다. 옛 줄 자리를 그대로 저장하면 다시 열 때(앱의 AI 편집도 저장본을
++//! 다시 싣는다) 그 자리에서 쪽이 나뉘어 거의 빈 쪽이 생긴다. 그래서 저장 사본에서만,
++//! 지금 쪽 가운데에 놓인 되감김은 앞줄에 이어 적고 새로 쪽 맨 앞이 된 줄은 쪽 원점으로 적는다.
++//! 편집이 닿지 않은 저장 쪽(되감김과 실제 쪽 시작이 같은 쪽)은 그대로 둔다.
++use crate::document_core::DocumentCore;
++use crate::model::control::Control;
++use crate::model::document::Document;
++use crate::model::paragraph::{LineSeg, Paragraph};
++use crate::model::shape::{TextWrap, VertRelTo};
++use crate::renderer::composer::line_flow_advance_hu;
++use crate::renderer::pagination::{PageContent, PageItem};
++use crate::renderer::px_to_hwpunit;
++
++/// 쪽 첫 줄로 볼 수 있는 저장 vpos 의 한도. 쪽 첫 문단의 위 간격까지 담는다.
++const PAGE_TOP_HU: i32 = 2_500;
++
++/// 문단 위·아래 간격(HWPUNIT).
++type Gap<'a> = &'a dyn Fn(&Paragraph) -> (i32, i32);
++
++/// 쪽이 어디에서 시작하는가.
++#[derive(Clone, Copy, PartialEq)]
++enum PageOpening {
++    /// 문단의 이 줄.
++    Line(usize, usize),
++    /// 이 문단의 이어진 표 조각이나 떠 있는 개체. 쪽 원점은 그 뒤 첫 줄에 적혀 있다.
++    Object(Option<usize>),
++}
++
++/// 문단의 줄이 놓인 쪽: (첫 줄, 쪽). 표·그림만 놓인 문단은 줄 0 으로 본다.
++struct Placement {
++    lines: Vec<Vec<(usize, usize)>>,
++    openings: Vec<PageOpening>,
++}
++
++impl Placement {
++    fn new(pages: &[PageContent], paragraphs: &[Paragraph]) -> Option<Self> {
++        let mut lines = vec![Vec::new(); paragraphs.len()];
++        let mut objects = vec![None; paragraphs.len()];
++        let mut openings = Vec::with_capacity(pages.len());
++        for (page_index, page) in pages.iter().enumerate() {
++            let [column] = page.column_contents.as_slice() else {
++                return None;
++            };
++            let mut opening = PageOpening::Object(None);
++            for (item_index, item) in column.items.iter().enumerate() {
++                let first = item_index == 0;
++                match item {
++                    PageItem::FullParagraph { para_index } => {
++                        lines.get_mut(*para_index)?.push((0, page_index));
++                        if first {
++                            opening = PageOpening::Line(*para_index, 0);
++                        }
++                    }
++                    PageItem::PartialParagraph {
++                        para_index,
++                        start_line,
++                        ..
++                    } => {
++                        lines.get_mut(*para_index)?.push((*start_line, page_index));
++                        if first {
++                            opening = PageOpening::Line(*para_index, *start_line);
++                        }
++                    }
++                    PageItem::Table {
++                        para_index,
++                        control_index,
++                    } => {
++                        objects.get_mut(*para_index)?.get_or_insert(page_index);
++                        let inline = paragraphs[*para_index]
++                            .controls
++                            .get(*control_index)
++                            .is_some_and(|control| {
++                                matches!(control, Control::Table(table) if table.common.treat_as_char)
++                            });
++                        if first {
++                            opening = if inline {
++                                PageOpening::Line(*para_index, 0)
++                            } else {
++                                PageOpening::Object(Some(*para_index))
++                            };
++                        }
++                    }
++                    PageItem::PartialTable { para_index, .. }
++                    | PageItem::Shape { para_index, .. } => {
++                        objects.get_mut(*para_index)?.get_or_insert(page_index);
++                        if first {
++                            opening = PageOpening::Object(Some(*para_index));
++                        }
++                    }
++                    PageItem::EndnoteSeparator { .. } => {}
++                }
++            }
++            openings.push(opening);
++        }
++        for (owned, object) in lines.iter_mut().zip(objects) {
++            if owned.is_empty() {
++                owned.extend(object.map(|page| (0, page)));
++            }
++        }
++        Some(Self { lines, openings })
++    }
++
++    fn page(&self, para: usize, line: usize) -> Option<usize> {
++        self.lines[para]
++            .iter()
++            .filter(|(start, _)| *start <= line)
++            .max_by_key(|(start, _)| *start)
++            .map(|(_, page)| *page)
++    }
++
++    /// `page` 뒤에서 이 문단의 표·그림이 맨 앞에 놓인 첫 쪽. 앞 쪽에 글줄을 남기고 개체만 넘어간
++    /// 문단은 그 개체를 담은 줄이 새 쪽의 첫 줄이다.
++    fn object_page_after(&self, para: usize, page: Option<usize>) -> Option<usize> {
++        let page = page?;
++        (page + 1..self.openings.len()).find(|&candidate| match self.openings[candidate] {
++            PageOpening::Object(owner) => owner == Some(para),
++            PageOpening::Line(owner, line) => {
++                owner == para && self.page(para, line) != Some(candidate)
++            }
++        })
++    }
++}
++
++/// 저장기가 내는 줄 자리. 원본 좌표를 따로 지닌 문단은 그 좌표다.
++fn saved_position(para: &Paragraph, line: usize) -> i32 {
++    para.source_line_seg_vertical_pos
++        .as_ref()
++        .filter(|source| source.len() == para.line_segs.len())
++        .map_or(para.line_segs[line].vertical_pos, |source| source[line])
++}
++
++fn move_saved_line(para: &mut Paragraph, line: usize, delta: i32) {
++    let count = para.line_segs.len();
++    if let Some(position) = para
++        .source_line_seg_vertical_pos
++        .as_mut()
++        .filter(|source| source.len() == count)
++        .and_then(|source| source.get_mut(line))
++    {
++        *position = position.saturating_add(delta);
++    }
++    let segment = &mut para.line_segs[line];
++    segment.vertical_pos = segment.vertical_pos.saturating_add(delta);
++}
++
++fn is_synthetic(line: &LineSeg) -> bool {
++    line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
++}
++
++/// 문단이 호스트인 자리차지 표의 바깥 상자 끝. 문단 첫 줄의 자리에서 잰다.
++fn float_table_extent(para: &Paragraph) -> Option<i32> {
++    para.controls
++        .iter()
++        .filter_map(|control| match control {
++            Control::Table(table)
++                if !table.common.treat_as_char
++                    && matches!(table.common.text_wrap, TextWrap::TopAndBottom)
++                    && matches!(table.common.vert_rel_to, VertRelTo::Para) =>
++            {
++                Some(
++                    (table.common.vertical_offset as i32)
++                        .saturating_add(i32::from(table.outer_margin_top))
++                        .saturating_add(table.common.height as i32)
++                        .saturating_add(i32::from(table.outer_margin_bottom)),
++                )
++            }
++            _ => None,
++        })
++        .max()
++}
++
++struct Previous {
++    para: usize,
++    position: i32,
++    /// 이 문단 첫 줄의 옮긴 자리.
++    moved_start: i32,
++    moved_end: i32,
++}
++
++/// 본문 문단들의 저장 줄 자리를 지금 쪽 나눔에 맞춘다. 편집이 닿은 저장 쪽 경계가 없어
++/// 이 투영이 맡지 않는 구역이면 거짓.
++fn rewrite_body(
++    paragraphs: &mut [Paragraph],
++    pages: &[PageContent],
++    gap: Gap<'_>,
++    dpi: f64,
++) -> bool {
++    let Some(placement) = Placement::new(pages, paragraphs) else {
++        return false;
++    };
++    let uses_source = paragraphs
++        .iter()
++        .any(|para| para.source_line_seg_vertical_pos.is_some());
++    let counted = |para: &Paragraph, line: usize| {
++        !(uses_source
++            && (para.source_line_seg_vertical_pos.is_none() || is_synthetic(&para.line_segs[line])))
++    };
++    // 저장 쪽마다 편집이 닿았는지 본다. 되감김 문단의 표시는 그 앞 쪽의 것이기도 하다.
++    let mut active_frames = vec![false];
++    let mut last = None;
++    for para in paragraphs.iter() {
++        for line in 0..para.line_segs.len() {
++            if !counted(para, line) {
++                continue;
++            }
++            let position = saved_position(para, line);
++            if last.is_some_and(|last| position < last) {
++                if para.edited_frame_end.is_some() {
++                    *active_frames.last_mut().unwrap() = true;
++                }
++                active_frames.push(false);
++            }
++            last = Some(position);
++        }
++        if para.stored_flow_shifted || para.edited_frame_end.is_some() {
++            *active_frames.last_mut().unwrap() = true;
++        }
++    }
++    // 되감김이 없는 구역은 쪽 좌표를 쓰지 않는다.
++    if active_frames.len() < 2 || !active_frames.contains(&true) {
++        return false;
++    }
++
++    let mut moves = Vec::new();
++    // 지금 쪽에 놓인 떠 있는 표의 아래 끝. 옛 쪽 경계의 줄은 그 표 아래로 이어진다.
++    let mut band: Option<i32> = None;
++    // 지금 쪽과 그 쪽에서 가장 위에 적히는 줄 자리
++    let mut page_top: Option<(usize, i32)> = None;
++    let mut frame = 0usize;
++    let mut active = active_frames[0];
++    let mut page = None;
++    let mut origin_seen = false;
++    let mut delta = 0i32;
++    let mut previous: Option<Previous> = None;
++    for index in 0..paragraphs.len() {
++        let para = &paragraphs[index];
++        let (before, _) = gap(para);
++        let after_previous = |previous: &Previous| {
++            if previous.para == index {
++                0
++            } else {
++                gap(&paragraphs[previous.para]).1.saturating_add(before)
++            }
++        };
++        for line in 0..para.line_segs.len() {
++            let advance = line_flow_advance_hu(&para.line_segs[line], para.controls.is_empty());
++            if !counted(para, line) {
++                // 새로 친 줄은 원본 좌표가 없다. 차지하는 높이만 센다.
++                if let Some(previous) = previous.as_mut() {
++                    let gap = after_previous(previous);
++                    previous.moved_end = previous
++                        .moved_end
++                        .saturating_add(gap)
++                        .saturating_add(advance);
++                    previous.para = index;
++                }
++                continue;
++            }
++            let position = saved_position(para, line);
++            let rewinds = previous
++                .as_ref()
++                .is_some_and(|previous| position < previous.position);
++            if rewinds {
++                frame += 1;
++                active |= active_frames[frame];
++            }
++            let line_page = placement.page(index, line).or(page);
++            let page_changed = line_page != page;
++            if page_changed {
++                page = line_page;
++                origin_seen = false;
++                band = None;
++            }
++            let object_page = (rewinds && !page_changed)
++                .then(|| placement.object_page_after(index, page))
++                .flatten();
++            let opens = page_changed
++                && page
++                    .is_some_and(|page| placement.openings[page] == PageOpening::Line(index, line));
++            let is_first = previous.is_none();
++            if is_first {
++                origin_seen = true;
++            } else if opens {
++                origin_seen = true;
++                if rewinds {
++                    // 저장 쪽과 지금 쪽이 다시 맞는다.
++                    delta = 0;
++                    active = active_frames[frame];
++                } else if active {
++                    let origin = if line == 0 { before } else { 0 };
++                    delta = origin.saturating_sub(position);
++                }
++            } else if object_page.is_some() {
++                page = object_page;
++                origin_seen = true;
++                band = None;
++                delta = 0;
++                active = active_frames[frame];
++            } else if rewinds {
++                if !origin_seen {
++                    origin_seen = true;
++                    delta = 0;
++                } else if active {
++                    let previous = previous.as_ref().unwrap();
++                    let host_extent = (previous.para != index)
++                        .then(|| float_table_extent(&paragraphs[previous.para]))
++                        .flatten();
++                    if position <= PAGE_TOP_HU
++                        || para.edited_frame_end.is_some()
++                        || host_extent.is_some()
++                    {
++                        let line_end = previous.moved_end.saturating_add(after_previous(previous));
++                        let table_end = host_extent.map_or(line_end, |extent| {
++                            previous.moved_start.saturating_add(extent)
++                        });
++                        delta = line_end
++                            .max(table_end)
++                            .max(band.unwrap_or(line_end))
++                            .saturating_sub(position);
++                    }
++                } else {
++                    delta = 0;
++                }
++            } else if !page
++                .is_some_and(|page| placement.openings[page] == PageOpening::Object(Some(index)))
++            {
++                // 쪽 맨 위 표에 이어 놓인 줄이다. 이 쪽의 다음 되감김은 쪽 원점이 아니다.
++                origin_seen = true;
++            }
++            if delta != 0 {
++                moves.push((index, line, delta));
++            }
++            let moved = position.saturating_add(delta);
++            // 글이나 개체가 있는 줄이 본문 아래로 한 줄보다 더 내려가면 화면의 배치가 이 줄 자리와
++            // 맞지 않는다(높이를 다 세지 못한 떠 있는 표 등). 그대로 적으면 다시 열 때 쪽이 넘치므로
++            // 이 투영을 쓰지 않는다. 쪽 맨 끝의 한 줄이 조금 넘치는 것은 한글도 그 쪽에 둔다.
++            // 표로 시작한 쪽은 첫 줄 자리가 0 이 아니므로 그 쪽의 첫 줄부터 잰다.
++            if page_top.map_or(true, |(top_page, top)| {
++                Some(top_page) != page || moved < top
++            }) {
++                page_top = page.map(|page| (page, moved));
++            }
++            if delta != 0
++                && !(para.text.trim().is_empty() && para.controls.is_empty())
++                && page_top.is_some_and(|(page, top)| {
++                    let body = pages.get(page).map_or(i32::MAX / 2, |page| {
++                        px_to_hwpunit(page.layout.body_area.height, dpi)
++                    });
++                    moved.saturating_sub(top)
++                        > body.saturating_add(para.line_segs[line].line_height)
++                })
++            {
++                return false;
++            }
++            if line == 0 {
++                if let Some(extent) = float_table_extent(para) {
++                    let bottom = moved.saturating_add(extent);
++                    band = Some(band.map_or(bottom, |band| band.max(bottom)));
++                }
++            }
++            previous = Some(Previous {
++                para: index,
++                position,
++                moved_start: previous
++                    .filter(|previous| previous.para == index && !opens)
++                    .map_or(moved, |previous| previous.moved_start),
++                moved_end: moved.saturating_add(advance),
++            });
++        }
++    }
++    for (index, line, delta) in moves {
++        let para = &mut paragraphs[index];
++        move_saved_line(para, line, delta);
++        // 이 줄이 쪽의 첫 줄이라던 표시도 옛 쪽의 것이다.
++        para.line_segs[line].tag &= !LineSeg::TAG_FIRST_LINE_OF_PAGE;
++    }
++    true
++}
++
++/// 지금은 한 쪽에 통째로 놓인 표 행에서, 칸 안에 남은 옛 쪽 경계를 앞줄에 이어 적는다.
++fn rewrite_table_rows(
++    paragraphs: &mut [Paragraph],
++    pages: &[PageContent],
++    first_edited: usize,
++    gap: Gap<'_>,
++) {
++    // (문단, 컨트롤) → 쪽 경계에서 잘린 행
++    let mut cut_rows = std::collections::BTreeMap::<(usize, usize), Vec<usize>>::new();
++    for item in pages
++        .iter()
++        .flat_map(|page| &page.column_contents)
++        .flat_map(|column| &column.items)
++    {
++        match item {
++            PageItem::Table {
++                para_index,
++                control_index,
++            } => {
++                cut_rows.entry((*para_index, *control_index)).or_default();
++            }
++            PageItem::PartialTable {
++                para_index,
++                control_index,
++                start_row,
++                end_row,
++                start_cut,
++                end_cut,
++                ..
++            } => {
++                let rows = cut_rows.entry((*para_index, *control_index)).or_default();
++                if !start_cut.is_empty() {
++                    rows.push(*start_row);
++                }
++                if !end_cut.is_empty() {
++                    rows.push(end_row.saturating_sub(1));
++                }
++            }
++            _ => {}
++        }
++    }
++    for ((index, control), cut) in cut_rows {
++        if index < first_edited {
++            continue;
++        }
++        let Some(Control::Table(table)) = paragraphs
++            .get_mut(index)
++            .and_then(|para| para.controls.get_mut(control))
++        else {
++            continue;
++        };
++        for cell in &mut table.cells {
++            let rows = cell.row as usize..cell.row as usize + cell.row_span.max(1) as usize;
++            // 걸침 칸은 행 사이에서 쪽이 바뀔 수 있어 한 행짜리 칸만 본다.
++            if rows.len() != 1 || cut.contains(&rows.start) {
++                continue;
++            }
++            join_cell_frames(&mut cell.paragraphs, gap);
++        }
++    }
++}
++
++fn join_cell_frames(paragraphs: &mut [Paragraph], gap: Gap<'_>) {
++    let mut delta = 0i32;
++    let mut previous: Option<Previous> = None;
++    for index in 0..paragraphs.len() {
++        let gap_before = previous.as_ref().map_or(0, |previous| {
++            gap(&paragraphs[previous.para])
++                .1
++                .saturating_add(gap(&paragraphs[index]).0)
++        });
++        for line in 0..paragraphs[index].line_segs.len() {
++            let para = &mut paragraphs[index];
++            let position = saved_position(para, line);
++            if let Some(previous) = previous
++                .as_ref()
++                .filter(|previous| position < previous.position && position <= PAGE_TOP_HU)
++            {
++                let gap = if previous.para == index {
++                    0
++                } else {
++                    gap_before
++                };
++                delta = previous
++                    .moved_end
++                    .saturating_add(gap)
++                    .saturating_sub(position);
++            }
++            if delta != 0 {
++                move_saved_line(para, line, delta);
++            }
++            let advance = line_flow_advance_hu(&para.line_segs[line], para.controls.is_empty());
++            let moved = position.saturating_add(delta);
++            previous = Some(Previous {
++                para: index,
++                position,
++                moved_start: moved,
++                moved_end: moved.saturating_add(advance),
++            });
++        }
++    }
++}
++
++impl DocumentCore {
++    /// 편집이 저장 줄의 자리를 옮긴 문단이 있는가. 없으면 저장 사본을 만들 이유가 없다.
++    pub(crate) fn has_edited_page_frames(&self) -> bool {
++        self.document.sections.iter().any(|section| {
++            section
++                .paragraphs
++                .iter()
++                .any(|para| para.stored_flow_shifted || para.edited_frame_end.is_some())
++        })
++    }
++
++    /// 편집한 구역의 쪽 경계를 저장 사본에 적는다. 저장 쪽 경계가 없던 구역은 새로 쪽 맨 앞이 된
++    /// 문단(`starts`)만 쪽 원점으로 옮기는 종전 투영을 쓴다. 한 구역에 둘을 이어 쓰면 옮긴 쪽
++    /// 머리와 옛 쪽 머리의 자리가 같아져 두 문단이 겹친다.
++    pub(crate) fn write_edited_page_frames(
++        &self,
++        document: &mut Document,
++        starts: &[(usize, usize)],
++    ) {
++        let mut starts = starts.to_vec();
++        let gap = |para: &Paragraph| {
++            self.styles
++                .para_styles
++                .get(para.para_shape_id as usize)
++                .map_or((0, 0), |style| {
++                    (
++                        px_to_hwpunit(style.spacing_before, self.dpi).max(0),
++                        px_to_hwpunit(style.spacing_after, self.dpi).max(0),
++                    )
++                })
++        };
++        for (section_idx, (section, result)) in document
++            .sections
++            .iter_mut()
++            .zip(&self.pagination)
++            .enumerate()
++        {
++            let Some(first_edited) = section
++                .paragraphs
++                .iter()
++                .position(|para| para.stored_flow_shifted || para.edited_frame_end.is_some())
++            else {
++                continue;
++            };
++            if rewrite_body(&mut section.paragraphs, &result.pages, &gap, self.dpi) {
++                starts.retain(|(owner, _)| *owner != section_idx);
++            }
++            rewrite_table_rows(&mut section.paragraphs, &result.pages, first_edited, &gap);
++        }
++        self.write_page_starts(document, &starts);
++    }
++}
+diff --git a/src/document_core/mod.rs b/src/document_core/mod.rs
+index 90d1ad9..14cafb5 100644
+--- a/src/document_core/mod.rs
++++ b/src/document_core/mod.rs
+@@ -44,6 +44,7 @@ mod font_environment;
+ mod host_font_environment;
+ mod print_job;
+ pub use print_job::PrintJobContext;
++mod edited_page_frames;
+ mod loaded_frame_restore;
+ mod table_reflow_owners;
+ mod tac_host_rows;
+diff --git a/src/document_core/range_history.rs b/src/document_core/range_history.rs
+index de4d234..afe0c86 100644
+--- a/src/document_core/range_history.rs
++++ b/src/document_core/range_history.rs
+@@ -264,6 +264,7 @@ struct StoredRow {
+     lines: Vec<LineSeg>,
+     source: Option<Vec<i32>>,
+     shifted: bool,
++    frame_end: Option<i32>,
+ }
+ 
+ impl InlineFrame {
+@@ -291,6 +292,7 @@ impl InlineFrame {
+                 lines: p.line_segs.clone(),
+                 source: p.source_line_seg_vertical_pos.clone(),
+                 shifted: p.stored_flow_shifted,
++                frame_end: p.edited_frame_end,
+             })
+             .collect();
+         Some(Self { heights, rows })
+@@ -317,6 +319,7 @@ impl InlineFrame {
+             p.line_segs.clone_from(&row.lines);
+             p.source_line_seg_vertical_pos.clone_from(&row.source);
+             p.stored_flow_shifted = row.shifted;
++            p.edited_frame_end = row.frame_end;
+         }
+     }
+ 
+diff --git a/src/document_core/tac_host_rows.rs b/src/document_core/tac_host_rows.rs
+index 8861d94..bc7e973 100644
+--- a/src/document_core/tac_host_rows.rs
++++ b/src/document_core/tac_host_rows.rs
+@@ -377,7 +377,13 @@ fn shift_following(
+         let Some(first) = next.line_segs.first() else {
+             continue;
+         };
+-        if previous_end.is_some_and(|end| first.vertical_pos < end) {
++        if let Some(end) = previous_end.filter(|end| first.vertical_pos < *end) {
++            // [wedocs] 이 되감김은 고치기 전 끝까지 찼을 때의 쪽 경계다.
++            next.edited_frame_end.get_or_insert(end);
++            // 되돌리기로 그 끝까지 다시 찼으면 저장 경계도 다시 맞다.
++            if next.edited_frame_end == Some(end.saturating_add(delta)) {
++                next.edited_frame_end = None;
++            }
+             break;
+         }
+         previous_end = paragraph_flow_end(next);
+diff --git a/src/model/paragraph.rs b/src/model/paragraph.rs
+index 5f8f9af..bbd59e2 100644
+--- a/src/model/paragraph.rs
++++ b/src/model/paragraph.rs
+@@ -224,6 +224,11 @@ pub struct Paragraph {
+     /// 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다. 직렬화하지 않는다.
+     #[serde(skip_serializing)]
+     pub stored_flow_shifted: bool,
++    /// [wedocs] 이 문단의 저장 되감김이 닫는 쪽을 편집이 밀거나 당겼을 때, 고치기 전 그 쪽의
++    /// 흐름 끝 vpos. 되감김은 그 쪽이 이만큼 찼을 때의 쪽 경계다. 처음 고칠 때의 값만 남기며
++    /// 직렬화하지 않는다.
++    #[serde(skip_serializing)]
++    pub edited_frame_end: Option<i32>,
+     /// 이 세션의 편집이 다시 지은 셀 글줄. 파일에서 읽은 줄은 한/글이 쪽 경계에서 나눈
+     /// 행의 저장 프레임일 수 있지만, 편집이 지은 줄은 그런 프레임이 아니다. 직렬화하지 않는다.
+     #[serde(skip_serializing)]
+@@ -3096,6 +3101,7 @@ impl Paragraph {
+             layout_rebased_body_axis: false,
+             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
+             stored_flow_shifted: false,
++            edited_frame_end: None,
+             cell_lines_edited: false,
+             created_table_cell: self.created_table_cell,
+             layout_cell_grid: None,
+diff --git a/src/renderer/composer/line_breaking.rs b/src/renderer/composer/line_breaking.rs
+index 844cf6b..048691b 100644
+--- a/src/renderer/composer/line_breaking.rs
++++ b/src/renderer/composer/line_breaking.rs
+@@ -8175,6 +8175,8 @@ pub(crate) fn recalculate_section_vpos_with_start(
+     let mut prev_delta: i32 = 0;
+     // 직전 줄 보유 문단과 현재 문단 사이에 저장 줄이 없는 문단이 있었는가.
+     let mut skipped_unlined = false;
++    // [wedocs] 지금 저장 쪽에서 마지막으로 본 원본 문단의 고치기 전 끝. 신규 문단은 저장 끝이 없다.
++    let mut stored_frame_end = orig_prev_end;
+     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
+     let mut in_start_run = true;
+     // 저장 first 가 앞 문단 end + 스타일 gap 을 넘는 정당한 출처: 그 문단이 소유한
+@@ -8221,6 +8223,16 @@ pub(crate) fn recalculate_section_vpos_with_start(
+         let is_reset = is_original_lineseg
+             && !is_ignored(pi)
+             && prev_stored_bound.is_some_and(|bound| current_start < bound);
++        // [wedocs] 편집이 앞 쪽의 끝을 옮겼으면 이 되감김은 고치기 전 끝까지 찼을 때의 쪽 경계다.
++        if let Some(end) =
++            stored_frame_end.filter(|end| is_reset && !para_modified && next_vpos != *end)
++        {
++            paragraphs[pi].edited_frame_end.get_or_insert(end);
++            // 되돌리기로 그 쪽이 고치기 전 끝까지 다시 찼으면 저장 경계도 다시 맞다.
++            if paragraphs[pi].edited_frame_end == Some(next_vpos) {
++                paragraphs[pi].edited_frame_end = None;
++            }
++        }
+ 
+         // [#9620] 편집한 문단의 저장 첫 줄이 앞 자리차지 표의 바깥 상자 끝이면
+         // 그 끝이 글줄 원점을 소유한다. 표 호스트의 줄 전진량만으로 다시 이으면
+@@ -8315,6 +8327,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
+                 paragraphs[pi].stored_flow_shifted = true;
+             }
+             let mut saved_line_end = None;
++            let mut closed_frame_end = None;
+             let text_only = paragraphs[pi].controls.is_empty();
+             for seg in &mut paragraphs[pi].line_segs {
+                 // [#9593] 바뀌지 않은 문단이 여러 쪽에 걸치면 첫 쪽의 이동량만
+@@ -8325,6 +8338,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
+                     && saved_line_end.is_some_and(|end| seg.vertical_pos < end)
+                 {
+                     tail_delta = 0;
++                    closed_frame_end = saved_line_end;
+                     break;
+                 }
+                 saved_line_end = Some(
+@@ -8333,6 +8347,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
+                 );
+                 seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
+             }
++            // [wedocs] 문단 안의 줄에서 쪽이 바뀌는 경우도 고치기 전 끝을 남긴다.
++            if let Some(end) = closed_frame_end {
++                paragraphs[pi].edited_frame_end.get_or_insert(end);
++                if paragraphs[pi].edited_frame_end == Some(end.saturating_add(delta)) {
++                    paragraphs[pi].edited_frame_end = None;
++                }
++            }
+         }
+ 
+         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
+@@ -8341,6 +8362,11 @@ pub(crate) fn recalculate_section_vpos_with_start(
+         }
+         orig_prev_first = Some(orig_first);
+         orig_prev_end = orig_end;
++        if pi == start_para && !is_ignored(pi) && start_stored_end.is_some() {
++            stored_frame_end = start_stored_end;
++        } else if is_original_lineseg && !is_ignored(pi) {
++            stored_frame_end = orig_end;
++        }
+         prev_modified = para_modified;
+         prev_delta = tail_delta;
+         prev_idx = Some(pi);
+diff --git a/src/renderer/height_cursor.rs b/src/renderer/height_cursor.rs
+index e2adac2..7a77868 100644
+--- a/src/renderer/height_cursor.rs
++++ b/src/renderer/height_cursor.rs
+@@ -1340,6 +1340,33 @@ impl HeightCursor {
+         {
+             return y_offset;
+         }
++        // [wedocs] 앞을 지워 쪽 가운데로 올라온 옛 쪽 머리다. 앞 줄까지의 축으로 되돌리면 그
++        // 축에 없는 위 간격을 빼게 되므로, 이미 놓은 흐름에서 새 축을 시작한다.
++        let edited_page_head_moved_inside = !self.allow_vpos_rewind
++            && prev_para.controls.is_empty()
++            && !synthetic_prev_seg
++            && paragraphs.get(item_para).is_some_and(|current| {
++                (self.session_edited || current.edited_frame_end.is_some())
++                    && current.controls.is_empty()
++                    && current.column_type == crate::model::paragraph::ColumnBreakType::None
++                    && current.line_segs.first().is_some_and(|first| {
++                        let before = styles
++                            .para_styles
++                            .get(current.para_shape_id as usize)
++                            .map_or(0, |style| {
++                                (style.spacing_before * 7200.0 / self.dpi).round() as i32
++                            });
++                        first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
++                            && first.vertical_pos <= before.max(0)
++                            && first.vertical_pos < seg.vertical_pos
++                    })
++            });
++        if edited_page_head_moved_inside {
++            self.vpos_page_base = None;
++            self.vpos_lazy_base = None;
++            self.stored_column_origin = None;
++            return y_offset;
++        }
+         if !self.session_edited
+             && self.stored_column_origin.is_some_and(|(base, _)| {
+                 paragraphs
+diff --git a/src/renderer/layout.rs b/src/renderer/layout.rs
+index 13c4ce0..c3bd35e 100644
+--- a/src/renderer/layout.rs
++++ b/src/renderer/layout.rs
+@@ -3858,6 +3858,34 @@ pub(crate) fn control_line_seg_index_with_storage<S: crate::storage::Storage>(
+     })
+ }
+ 
++/// [wedocs] 편집 뒤 새로 나뉜 쪽이 저장 쪽 가운데 있던 문단에서 시작하는가.
++///
++/// 그 문단의 저장 줄은 앞 쪽에 이어진 자리라, 쪽 맨 위에서 위 간격을 뺐는지를 말해 주지 않는다.
++/// 한글은 편집한 뒤 쪽 맨 위에서도 위 간격을 두므로, 그리기와 쪽 원점이 같은 간격을 쓴다.
++pub(crate) fn edited_page_opens_inside_stored_page(paragraphs: &[Paragraph], index: usize) -> bool {
++    use crate::model::paragraph::{ColumnBreakType, LineSeg};
++    let stored = |line: &&LineSeg| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
++    let Some(first) = paragraphs
++        .get(index)
++        .filter(|para| para.column_type == ColumnBreakType::None)
++        .and_then(|para| para.line_segs.first())
++        .filter(stored)
++    else {
++        return false;
++    };
++    index
++        .checked_sub(1)
++        .and_then(|previous| paragraphs.get(previous))
++        .and_then(|para| para.line_segs.last())
++        .filter(stored)
++        .is_some_and(|last| {
++            first.vertical_pos >= last.vertical_pos.saturating_add(last.line_height)
++        })
++        && paragraphs[..=index]
++            .iter()
++            .any(|para| para.stored_flow_shifted || para.edited_frame_end.is_some())
++}
++
+ /// [#7702] 쪽 첫 문단이 합성 줄(`TAG_IMPLEMENTATION_PROPERTY`)로 시작하면 쪽 기준점에서
+ /// 뺄 문단 앞 간격(HWPUNIT). 저장 줄이 없는 문단은 한/글이 직접 조판하며 쪽 맨 위에서도
+ /// 앞 간격을 둔다(그리기 `paragraph_layout` 의 쪽 상단 갈래가 같은 규칙으로 간격을 둔다).
+@@ -3890,7 +3918,9 @@ pub(crate) fn unstored_first_margin_hu(
+         .filter(|before| *before > 0.5)
+         .map(|before| px_to_hwpunit(before, dpi))
+         .unwrap_or(0);
+-    if seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 {
++    if seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
++        || edited_page_opens_inside_stored_page(paragraphs, index)
++    {
+         return before;
+     }
+     if seg.vertical_pos >= before {
+@@ -4333,6 +4363,8 @@ pub struct LayoutEngine {
+     total_pages: std::cell::Cell<Option<u32>>,
+     /// 현재 페이지 번호 (바탕쪽 글상자 쪽번호 치환용)
+     current_page_number: std::cell::Cell<u32>,
++    /// [wedocs] 지금 단의 첫 항목이 놓인 저장 vpos. 편집으로 저장 쪽 가운데서 시작한 쪽이면 0 이 아니다.
++    column_stored_origin_hu: std::cell::Cell<i32>,
+     /// [Task #2102] 현재 렌더 중인 페이지가 소속 구역의 첫 쪽인지 여부.
+     /// 쪽 배경의 **이미지 채우기**는 구역 첫 쪽에만 적용한다(한컴 실측 정합).
+     /// 색/그라데이션 채우기·쪽 테두리선은 이 값과 무관하게 현행 유지.
+@@ -4777,6 +4809,7 @@ impl LayoutEngine {
+             section_column_spacing_hu: std::cell::Cell::new(None),
+             total_pages: std::cell::Cell::new(Some(0)),
+             current_page_number: std::cell::Cell::new(0),
++            column_stored_origin_hu: std::cell::Cell::new(0),
+             current_page_is_section_first: std::cell::Cell::new(true),
+             page_border_fill_first_page_only: std::cell::Cell::new((false, false)),
+             file_name: std::cell::RefCell::new(String::new()),
+@@ -9706,6 +9739,8 @@ impl LayoutEngine {
+                 }
+             })
+         };
++        self.column_stored_origin_hu
++            .set(vpos_page_base_init.unwrap_or(0));
+         // (base=0 무차별 부여는 다쪽 분할표 연속 컬럼에서 오작동 — HeightCursor 의
+         // [Task #1027 Stage C] inter-item VPOS_CORR 상태머신을 HeightCursor 로 캡슐화.
+         // vpos_page_base/lazy_base, prev_layout_para, prev_item_was_partial_table(#991:
+@@ -9851,6 +9886,20 @@ impl LayoutEngine {
+                 && (host_saved_gap - host_spacing).abs() < 0.5)
+                 .then_some(*first_pi)
+         })()
++        .or_else(|| {
++            let (PageItem::FullParagraph { para_index }
++            | PageItem::PartialParagraph {
++                para_index,
++                start_line: 0,
++                ..
++            }) = col_content.items.first()?
++            else {
++                return None;
++            };
++            ((y_offset - col_area.y).abs() < 0.5
++                && edited_page_opens_inside_stored_page(paragraphs, *para_index))
++            .then_some(*para_index)
++        })
+         .or_else(|| {
+             if self.profile.get().session_edited() {
+                 return None;
+diff --git a/src/renderer/layout/column_resume.rs b/src/renderer/layout/column_resume.rs
+index aeea88b..68136c8 100644
+--- a/src/renderer/layout/column_resume.rs
++++ b/src/renderer/layout/column_resume.rs
+@@ -179,6 +179,7 @@ impl LayoutEngine {
+             cell_has_square_float,
+             total_pages,
+             current_page_number,
++            column_stored_origin_hu,
+             current_page_is_section_first,
+             page_border_fill_first_page_only,
+             collect_cell_para_borders,
+@@ -242,7 +243,7 @@ impl LayoutEngine {
+             // 테스트 빌드에만 있는 계수기(`table_nested_text_flag_scan_count`) 몫이다.
+             ..
+         } = from;
+-        copy_cells!(self; section_column_spacing_hu, show_transparent_borders, clip_enabled, cell_has_square_float, total_pages, current_page_number, current_page_is_section_first, page_border_fill_first_page_only, collect_cell_para_borders, border_box_override, last_item_content_bottom, last_item_flow_line_bottom, last_item_endnote_equation_tail_line_box, host_text_content_bottom, stored_textless_host_end, table_push_floor, uniform_filler_ladder, endnote_between_notes_hu, column_is_endnote_flow, endnote_separator_above_hu, endnote_separator_below_hu, show_control_codes, show_editor_visuals, current_paper_width, current_paper_origin_x, current_body_area, cell_object_size_frame, reflow_block_host_anchor, current_page_height, overflow_cell_lines, profile, use_hwp3_origin_flow_spacing_before, keep_continuation_column_top_spacing_before, reapply_snap_anchored_spacing_before, page_top_float_caption_spacing_para, page_top_axis_restart_spacing, confirmed_paragraph_spacing, para_float_host_has_text, para_float_host_is_whitespace, para_float_host_spacing_before_hu, whitespace_float_host_line_owner, whitespace_host_pending_frame, item_flow_snap_context, declared_trust_allowed, section_tab_key);
++        copy_cells!(self; section_column_spacing_hu, show_transparent_borders, clip_enabled, cell_has_square_float, total_pages, current_page_number, column_stored_origin_hu, current_page_is_section_first, page_border_fill_first_page_only, collect_cell_para_borders, border_box_override, last_item_content_bottom, last_item_flow_line_bottom, last_item_endnote_equation_tail_line_box, host_text_content_bottom, stored_textless_host_end, table_push_floor, uniform_filler_ladder, endnote_between_notes_hu, column_is_endnote_flow, endnote_separator_above_hu, endnote_separator_below_hu, show_control_codes, show_editor_visuals, current_paper_width, current_paper_origin_x, current_body_area, cell_object_size_frame, reflow_block_host_anchor, current_page_height, overflow_cell_lines, profile, use_hwp3_origin_flow_spacing_before, keep_continuation_column_top_spacing_before, reapply_snap_anchored_spacing_before, page_top_float_caption_spacing_para, page_top_axis_restart_spacing, confirmed_paragraph_spacing, para_float_host_has_text, para_float_host_is_whitespace, para_float_host_spacing_before_hu, whitespace_float_host_line_owner, whitespace_host_pending_frame, item_flow_snap_context, declared_trust_allowed, section_tab_key);
+         clone_ref_cells!(self; auto_counter, numbering_state, hidden_header_footer, body_float_carve_evidence, file_name, para_border_ranges, paragraph_spacing_consumed, layout_overflows, layout_table_overlaps, hidden_empty_paras, pre_emitted_host_paras, pre_emitted_host_heights, pre_emitted_host_content_heights, active_field, current_footnote_area_tops, render_normalization, page_spanning_float_frames, whitespace_host_frames, hwpx_page_preview);
+     }
+ }
+diff --git a/src/renderer/layout/paragraph_layout.rs b/src/renderer/layout/paragraph_layout.rs
+index 540bc79..e926d0f 100755
+--- a/src/renderer/layout/paragraph_layout.rs
++++ b/src/renderer/layout/paragraph_layout.rs
+@@ -7310,6 +7310,14 @@ impl LayoutEngine {
+                         return None;
+                     }
+                     let range = p.line_segs.get(start_line..end)?;
++                    // [wedocs] 편집이 옮긴 문단의 저장 줄은 옛 쪽의 좌표다. 지금 쪽이 저장 쪽
++                    // 가운데서 시작했으면 그 쪽 첫 항목의 자리를 빼야 이 쪽의 자리가 된다. 빼지 않으면
++                    // 커진 표를 따라 다음 쪽으로 온 글이 쪽 맨 아래 여백에 그려진다.
++                    let origin = if p.stored_flow_shifted {
++                        self.column_stored_origin_hu.get()
++                    } else {
++                        0
++                    };
+                     if range.iter().any(|seg| seg.vertical_pos > 0)
+                         && range
+                             .windows(2)
+@@ -7321,7 +7329,7 @@ impl LayoutEngine {
+                         // 다음 쪽 본문 밖에 그려져 하단 문구가 소실된다. 이때는
+                         // 흐름 y(분할 조각 하단)로 폴백한다.
+                         && range.iter().all(|seg| {
+-                            hwpunit_to_px(seg.vertical_pos, self.dpi)
++                            hwpunit_to_px(seg.vertical_pos - origin, self.dpi)
+                                 <= col_area.height + 60.0
+                         })
+                         // [편집 세션] Enter로 자란 자리차지 표의 post-text가 다음 쪽으로
+@@ -7336,7 +7344,7 @@ impl LayoutEngine {
+                         && !(self.profile.get().session_edited()
+                             && range.first().is_some_and(|seg| {
+                                 let snap_y =
+-                                    col_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi);
++                                    col_area.y + hwpunit_to_px(seg.vertical_pos - origin, self.dpi);
+                                 snap_y > y + col_area.height * 0.5 || y - snap_y > 8.0
+                             }))
+                     {
+@@ -7361,7 +7369,7 @@ impl LayoutEngine {
+                         // (#1459 자리차지 그림 + TAC 그림 스택)도 그 밀림이 vpos 에 이미
+                         // 담겨 있어 그대로 재현된다. 첫 줄 vpos 를 기준 삼으면 그 밀림이
+                         // 사라져 두 그림이 같은 y 에 겹친다 — 실제로 겪은 회귀다.
+-                        Some((0, col_area.y))
++                        Some((origin, col_area.y))
+                     } else {
+                         None
+                     }
+diff --git a/src/renderer/typeset/paragraph.rs b/src/renderer/typeset/paragraph.rs
+index c40e651..52ee7f2 100644
+--- a/src/renderer/typeset/paragraph.rs
++++ b/src/renderer/typeset/paragraph.rs
+@@ -119,6 +119,14 @@ fn spacing_restoration_unavailable(
+                 || stored_column_source_exceeds_body(paragraphs, para_idx, st.base_available_height(), dpi)))
+         || (st.col_count == 1 && st.vpos_page_base.or(st.vpos_lazy_base).is_none())
+         || !spacing_trim_restorable(paragraphs, para_idx)
++        // [wedocs] 편집 뒤 낡은 쪽 경계가 문단 안에 남아 이어 흘린 문단이다. 다음 문단은 새
++        // 저장 좌표에 있어 여기서 뺀 간격을 되돌리지 못한다.
++        || (st.edited_page_left_stored_frame(paragraphs, para_idx)
++            && paragraphs.get(para_idx).is_some_and(|para| {
++                para.line_segs
++                    .windows(2)
++                    .any(|pair| pair[1].vertical_pos < pair[0].vertical_pos)
++            }))
+         || next_boundary_reverts_spacing_trim(
+             st.profile.hwpx_stored_layout() && !st.profile.hwp3_layout(),
+             paragraphs,
+@@ -1209,7 +1217,7 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
+         para_idx,
+         line_count,
+         available,
+-        &st.paragraph_split_entry_page(),
++        &st.paragraph_split_entry_page(paragraphs, para_idx, dpi),
+         stored_lines::stored_frame_prefix_consumed_before_page(st, paragraphs, para_idx, styles),
+         dpi,
+     );
+@@ -1223,7 +1231,7 @@ pub(super) fn place_after_failed_fit_with_storage<S: crate::storage::Storage>(
+         available,
+         stored_vpos_rewind_break,
+         stored_vpos_rewind_overflow_break,
+-        &st.paragraph_split_entry_page(),
++        &st.paragraph_split_entry_page(paragraphs, para_idx, dpi),
+         dpi,
+     ) {
+         if entry_fit.empty_zone_first_line_overflows {
+diff --git a/src/renderer/typeset/paragraph/flow.rs b/src/renderer/typeset/paragraph/flow.rs
+index 9dd3cdd..36833a5 100644
+--- a/src/renderer/typeset/paragraph/flow.rs
++++ b/src/renderer/typeset/paragraph/flow.rs
+@@ -225,6 +225,13 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
+             styles,
+         },
+     );
++    // [wedocs] 앞을 고쳐 이 쪽이 저장 때만큼 차지 않았으면 문단 안의 옛 쪽 경계도 다시 쓰지 않는다.
++    let stale_break_line = forced_page_break_line.is_some_and(|line| {
++        stored_break_line_is_underfilled(st, paragraphs, para_idx, fmt, line, dpi)
++    });
++    let forced_page_break_line = forced_page_break_line.filter(|_| !stale_break_line);
++    let anchored_stored_body_reset_line =
++        anchored_stored_body_reset_line.filter(|_| !stale_break_line);
+     // 저장 원점과 현재 흐름이 함께 인증한 본문 prefix는 같은 각주 paint 상자를 쓴다.
+     // 이 prefix에 새 각주 참조가 없으면 기존 선택 조각만 예약하면 된다. 이미 확정된
+     // reset 앞 줄의 수용과 실제 배치가 같은 물리 경계를 소비하도록 한다.
+@@ -569,3 +576,38 @@ pub(super) fn collect_own_line_notes(
+     }
+     st.replace_own_line_notes(notes);
+ }
++
++/// 문단 안 저장 쪽 경계(`line` 앞)가 편집으로 낡았는가. 첫 줄이 이미 쪽 맨 앞인 문단의
++/// `edited_frame_end` 는 앞 쪽의 끝이므로 안쪽 경계에 쓰지 않는다.
++fn stored_break_line_is_underfilled(
++    st: &TypesetState,
++    paragraphs: &[Paragraph],
++    para_idx: usize,
++    fmt: &FormattedParagraph,
++    line: usize,
++    dpi: f64,
++) -> bool {
++    let para = &paragraphs[para_idx];
++    let Some(previous) = line
++        .checked_sub(1)
++        .and_then(|index| para.line_segs.get(index))
++    else {
++        return false;
++    };
++    if line > fmt.line_count() || super::super::is_synthetic_line_seg(previous) {
++        return false;
++    }
++    let advance = previous.line_height.saturating_add(previous.line_spacing);
++    let edited_end = para
++        .edited_frame_end
++        .filter(|_| para.line_segs[0].vertical_pos > 2_500);
++    let flow_height = st.current_height + fmt.spacing_before + fmt.line_advances_sum(0..line);
++    st.stored_frame_is_underfilled(
++        paragraphs,
++        para_idx,
++        edited_end,
++        Some((previous.vertical_pos.saturating_add(advance), advance)),
++        flow_height,
++        dpi,
++    )
++}
+diff --git a/src/renderer/typeset/paragraph/overflow.rs b/src/renderer/typeset/paragraph/overflow.rs
+index d464d21..bc4f16d 100644
+--- a/src/renderer/typeset/paragraph/overflow.rs
++++ b/src/renderer/typeset/paragraph/overflow.rs
+@@ -21,6 +21,8 @@ pub(in crate::renderer::typeset) struct OverflowPage {
+     pub hwp3_layout: bool,
+     pub stored_layout_valid: bool,
+     pub current_page_vpos_base: Option<i32>,
++    /// [wedocs] 편집이 저장 줄의 자리를 옮긴 곳을 지났는가.
++    pub edited_frame_seen: bool,
+ }
+ 
+ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
+@@ -84,7 +86,10 @@ pub(in crate::renderer::typeset) fn atomic_overflow_fits(
+         let _ = bottom_margin_px; // (위 변수는 향후 정밀화용 — 현재 사용 안 함)
+         let overflow = page.current_height + fmt.height_for_fit - available;
+         // 60px 이내 초과 (대략 하단 여백 1.6cm 까지 허용; HWP 표준 15mm 여백 안)
+-        if overflow <= 60.0 {
++        // [wedocs] 이 여유는 저장 쪽에 있던 개체가 측정 차로 넘칠 때의 것이다. 글을 넣어 개체가
++        // 밀렸으면 한글은 여백에 걸치지 않고 다음 쪽으로 넘긴다.
++        let allowance = if page.edited_frame_seen { 10.0 } else { 60.0 };
++        if overflow <= allowance {
+             return true;
+         }
+     }
+diff --git a/src/renderer/typeset/paragraph/scan.rs b/src/renderer/typeset/paragraph/scan.rs
+index 9c087fc..87bc00f 100644
+--- a/src/renderer/typeset/paragraph/scan.rs
++++ b/src/renderer/typeset/paragraph/scan.rs
+@@ -33,6 +33,8 @@ pub(in crate::renderer::typeset) struct LineScanPage {
+     pub current_zone_y_offset: f64,
+     pub current_bottom_fixed_exclusion: f64,
+     pub next_page_stored_body_origin: Option<f64>,
++    /// [wedocs] 편집이 저장 줄의 자리를 옮긴 곳을 지났는가. 그 뒤 문단 안의 저장 쪽 시작은 믿지 않는다.
++    pub edited_frame_seen: bool,
+ }
+ 
+ /// 보정 전 후보와 전체 문단 fit 재확인에 필요한 저장 꼬리 채택 증거.
+@@ -63,10 +65,13 @@ pub(in crate::renderer::typeset) fn scan_lines(
+     let mut cumulative = 0.0;
+     let mut end_line = cursor_line;
+     let mut used_saved_tail_vpos_fit = false;
++    // [wedocs] 편집 뒤 저장 쪽과 다른 줄에서 시작한 쪽은 쪽 원점이 없다. 그때 저장 줄의 자리는
++    // 이 쪽의 자리가 아니므로 본문을 넘은 줄을 받아들이는 근거로 쓰지 않는다.
++    let stored_positions_apply = !page.edited_frame_seen || current_page_vpos_base.is_some();
+     // The next source-owned page boundary is relative to this fragment.
+     // After consuming the first page, later page starts in the same paragraph
+     // must remain boundaries rather than becoming an ordinary zero cursor.
+-    let stored_page_start = (!page.profile.session_edited())
++    let stored_page_start = (!page.profile.session_edited() && !page.edited_frame_seen)
+         .then(|| super::boundary::stored_page_start_line(para, line_count, cursor_line))
+         .flatten();
+     // [#4024] 저장 사다리 신뢰(`saved_tail_vpos_fit`)는 `li..line_count` 만 보고
+@@ -128,6 +133,7 @@ pub(in crate::renderer::typeset) fn scan_lines(
+             // 조건: (1) 다음 줄의 vpos==0 (페이지 경계 신호)
+             //       (2) 현재 줄의 hwp 좌표 vpos+lh 가 body_available 안
+             let hwp_authoritative = !is_tac_picture_stack
++                && stored_positions_apply
+                 && para.line_segs.len() == line_count
+                 && para
+                     .line_segs
+@@ -149,6 +155,7 @@ pub(in crate::renderer::typeset) fn scan_lines(
+             // 없으면 한컴 저장 flow 를 신뢰한다. 문단 전체/표/다단에는 적용하지 않고
+             // partial paragraph split 지점에서만 작동시켜 하단 겹침 회귀를 줄인다.
+             let saved_tail_vpos_fit = forced_page_break_line.is_none()
++                && stored_positions_apply
+                 && para.line_segs.len() == line_count
+                 && !para.stored_text_partition_is_dirty()
+                 && !para.cell_format_vpos_dirty
+diff --git a/src/renderer/typeset/paragraph/split_entry.rs b/src/renderer/typeset/paragraph/split_entry.rs
+index 7b78042..5cf1ebf 100644
+--- a/src/renderer/typeset/paragraph/split_entry.rs
++++ b/src/renderer/typeset/paragraph/split_entry.rs
+@@ -17,6 +17,10 @@ pub(in crate::renderer::typeset) struct SplitEntryPage<'a> {
+     pub body_height: f64,
+     pub stored_ladder_spacing_omitted: bool,
+     pub hangul2024_reclaimed: f64,
++    /// [wedocs] 편집 뒤 저장 쪽과 다른 줄에서 시작한 쪽이다.
++    pub left_stored_frame: bool,
++    /// [wedocs] 앞을 고쳐 이 문단이 닫는 저장 쪽이 저장 때만큼 차지 않았다.
++    pub stored_break_underfilled: bool,
+ }
+ 
+ pub(in crate::renderer::typeset) struct SplitEntryFit {
+@@ -87,11 +91,12 @@ pub(in crate::renderer::typeset) fn inspect_entry(
+     // 첫 줄의 HWP 좌표가 본문 안에 있고 다음 줄이 reset 이면, 보수적
+     // safety margin 으로 미리 페이지를 넘기지 말고 줄 단위 split 루프에서
+     // 첫 줄만 현재 페이지에 배치하게 둔다.
+-    let hwp_first_line_before_reset_fits = para
+-        .line_segs
+-        .get(1)
+-        .map(|next| next.vertical_pos == 0)
+-        .unwrap_or(false)
++    let hwp_first_line_before_reset_fits = !page.left_stored_frame
++        && para
++            .line_segs
++            .get(1)
++            .map(|next| next.vertical_pos == 0)
++            .unwrap_or(false)
+         && para
+             .line_segs
+             .first()
+@@ -139,6 +144,7 @@ pub(in crate::renderer::typeset) fn inspect_entry(
+                 })
+             });
+     let stored_whole_para_reset = page.col_count == 1
++        && !page.stored_break_underfilled
+         && para_idx > 0
+         && !stored_frame_prefix_consumed
+         // 앞 문단의 손상 HWPX 줄을 순차 조판으로 접은 경우, 그 뒤 문단의
+diff --git a/src/renderer/typeset/paragraph/whole_decision.rs b/src/renderer/typeset/paragraph/whole_decision.rs
+index 3c263b8..fac0e54 100644
+--- a/src/renderer/typeset/paragraph/whole_decision.rs
++++ b/src/renderer/typeset/paragraph/whole_decision.rs
+@@ -58,7 +58,7 @@ pub(in crate::renderer::typeset) fn decide_whole_fit(
+                 st, paragraphs, para_idx, styles,
+             ),
+         available,
+-        &st.paragraph_whole_fit_page(),
++        &st.paragraph_whole_fit_page(paragraphs, para_idx),
+         dpi,
+         || st.available_height(),
+     );
+@@ -74,9 +74,13 @@ pub(in crate::renderer::typeset) fn decide_whole_fit(
+             available - st.current_height,
+             dpi,
+         );
+-    let stored_vpos_rewind_break = stored_vpos_rewind_break && !reconsider_synthetic_break;
++    // [wedocs] 앞을 고쳐 이 쪽이 저장 때만큼 차지 않았으면 그 되감김은 쪽 경계가 아니다.
++    let underfilled = (stored_vpos_rewind_break || stored_vpos_rewind_overflow_break)
++        && st.stored_paragraph_break_is_underfilled(paragraphs, para_idx, dpi);
++    let stored_vpos_rewind_break =
++        stored_vpos_rewind_break && !reconsider_synthetic_break && !underfilled;
+     let stored_vpos_rewind_overflow_break =
+-        stored_vpos_rewind_overflow_break && !reconsider_synthetic_break;
++        stored_vpos_rewind_overflow_break && !reconsider_synthetic_break && !underfilled;
+     if std::env::var("RHWP_DIAG_COMPAT24").is_ok()
+         && stored_vpos_rewinds(preceding_stored_vpos(paragraphs, para_idx), para)
+     {
+diff --git a/src/renderer/typeset/paragraph/whole_fit.rs b/src/renderer/typeset/paragraph/whole_fit.rs
+index fd4bdd0..ec1e70d 100644
+--- a/src/renderer/typeset/paragraph/whole_fit.rs
++++ b/src/renderer/typeset/paragraph/whole_fit.rs
+@@ -53,6 +53,8 @@ pub(in crate::renderer::typeset) struct WholeFitPage<'a> {
+     pub body_height: f64,
+     pub visible_float_exclusions: &'a [VisibleFloatExclusion],
+     pub hangul2024_reclaimed: f64,
++    /// [wedocs] 편집 뒤 저장 쪽과 다른 줄에서 시작한 쪽이다.
++    pub left_stored_frame: bool,
+ }
+ 
+ pub(super) struct WholeFitEvidence {
+@@ -196,6 +198,7 @@ pub(super) fn inspect(
+         // [#2093] spacing_after 게이트(#1733) 제거: 신뢰 판정은 저장 줄의 시각
+         // 경계(vpos~vpos+lh)로 하며, 한글은 쪽 마지막 줄의 아래 간격을 쪽 하단에서
+         // 소비하지 않으므로 sa 는 배제 사유가 아니다 (1192000 해양수산 17→16쪽).
++        && !page.left_stored_frame
+         && saved_flow_marks_page_last(paragraphs, para_idx)
+         && current_page_vpos_base
+             .and_then(|base| single_line_visible_bounds_px(para, base, dpi))
+@@ -226,6 +229,7 @@ pub(super) fn inspect(
+         && para.controls.is_empty()
+         && !page.current_items.is_empty()
+         && paragraph_text_looks_like_list_continuation_tail(para)
++        && !page.left_stored_frame
+         && saved_flow_marks_page_last(paragraphs, para_idx)
+         && para
+             .line_segs
+diff --git a/src/renderer/typeset/section/stored_reset.rs b/src/renderer/typeset/section/stored_reset.rs
+index 2fb2a32..b55d54d 100644
+--- a/src/renderer/typeset/section/stored_reset.rs
++++ b/src/renderer/typeset/section/stored_reset.rs
+@@ -57,6 +57,7 @@ impl TypesetEngine {
+         boundary: &super::entry::ParagraphBoundary<'_>,
+         storage: &S,
+     ) -> Result<(), S::Error> {
++        st.note_edited_frame(para);
+         let reset_consumed_by_empty_prefix = st.consume_saved_empty_run_reset(para_idx, paragraphs);
+         let para_style = boundary.para_style;
+         let overlay_columndef_separator_break = boundary.overlay_columndef_separator_break;
+@@ -554,6 +555,9 @@ impl TypesetEngine {
+                     st.current_height,
+                     self.dpi,
+                 );
++                // [wedocs] 편집으로 앞 쪽이 저장 때만큼 차지 않으면 이 경계는 낡은 것이다.
++                let edited_frame_underfilled = trigger
++                    && st.stored_paragraph_break_is_underfilled(paragraphs, para_idx, self.dpi);
+                 // Plain-text near-top source resets were evaluated against the
+                 // accepted stored origin above. Explicit zero/shape/column
+                 // boundaries retain their separate ownership contracts.
+@@ -570,7 +574,8 @@ impl TypesetEngine {
+                     && !hangul2024_refit
+                     && !overlay_columndef_separator_break
+                     && !session_stale_reset_override
+-                    && !stale_inline_table_reset;
++                    && !stale_inline_table_reset
++                    && !edited_frame_underfilled;
+                 if trigger {
+                     // [Task #724] wrap_around active 시 강제 종료 — anchor cs=0
+                     // (HWP5 변환본 caption-style) 한정. 일반 wrap_around (anchor cs>0)
+diff --git a/src/renderer/typeset/section/tail.rs b/src/renderer/typeset/section/tail.rs
+index 54b4faf..baa982d 100644
+--- a/src/renderer/typeset/section/tail.rs
++++ b/src/renderer/typeset/section/tail.rs
+@@ -140,7 +140,9 @@ impl TypesetEngine {
+             };
+         if tail_before_break_through_empty {
+             st.allow_tail_safety_margin_once();
+-            st.reserve_saved_tail_bounds(paragraph_saved_visible_bounds(para, 0, self.dpi));
++            if !st.edited_page_left_stored_frame(paragraphs, para_idx) {
++                st.reserve_saved_tail_bounds(paragraph_saved_visible_bounds(para, 0, self.dpi));
++            }
+         }
+ 
+         // [Task #1733] 페이지 하단 빈 줄이 다음 vpos-reset 흐름 앞에 1개 이상 끼는 경우.
+@@ -438,7 +440,10 @@ impl TypesetEngine {
+                 // [Task #1725 v2] 각주 없이 페이지가 수 px over-fill 되어 tail 이 밀리는 경우도
+                 // 한글은 저장 tail의 본문 하단 좌표를 유지한다. 다음 fit에서 실제
+                 // 저장 bottom까지의 차이만 허용하도록 bounds를 전달한다.
+-                st.reserve_saved_tail_bounds(paragraph_saved_visible_bounds(para, 0, self.dpi));
++                // [wedocs] 편집 뒤 저장 쪽과 어긋난 쪽에서는 그 좌표가 이 쪽의 자리가 아니다.
++                if !st.edited_page_left_stored_frame(paragraphs, para_idx) {
++                    st.reserve_saved_tail_bounds(paragraph_saved_visible_bounds(para, 0, self.dpi));
++                }
+             }
+         } else if !st.current_items.is_empty() && para_idx + 1 < paragraphs.len() {
+             // [Task #967] 빈 paragraph 직후 force page break (쪽나누기) case 가드:
+diff --git a/src/renderer/typeset/state.rs b/src/renderer/typeset/state.rs
+index f7ee774..cf90308 100644
+--- a/src/renderer/typeset/state.rs
++++ b/src/renderer/typeset/state.rs
+@@ -982,7 +982,11 @@ impl TypesetState {
+     }
+ 
+     /// 전체 fit의 관측값을 빌린다. 가용 높이의 진단 조회는 Query의 기존 단락 위치에 남긴다.
+-    pub(super) fn paragraph_whole_fit_page(&self) -> super::paragraph::whole_fit::WholeFitPage<'_> {
++    pub(super) fn paragraph_whole_fit_page(
++        &self,
++        paragraphs: &[Paragraph],
++        para_idx: usize,
++    ) -> super::paragraph::whole_fit::WholeFitPage<'_> {
+         super::paragraph::whole_fit::WholeFitPage {
+             profile: self.data.profile,
+             omit_fresh_recalc_doc: self.data.omit_fresh_recalc_doc,
+@@ -992,6 +996,7 @@ impl TypesetState {
+             body_height: self.base_available_height(),
+             visible_float_exclusions: &self.data.visible_float_exclusions,
+             hangul2024_reclaimed: self.data.hangul2024_reclaimed,
++            left_stored_frame: self.edited_page_left_stored_frame(paragraphs, para_idx),
+         }
+     }
+ 
+@@ -1126,7 +1131,12 @@ impl TypesetState {
+         Ok(())
+     }
+ 
+-    pub(super) fn paragraph_split_entry_page(&self) -> SplitEntryPage<'_> {
++    pub(super) fn paragraph_split_entry_page(
++        &self,
++        paragraphs: &[Paragraph],
++        para_idx: usize,
++        dpi: f64,
++    ) -> SplitEntryPage<'_> {
+         SplitEntryPage {
+             profile: self.data.profile,
+             col_count: self.data.col_count,
+@@ -1137,6 +1147,9 @@ impl TypesetState {
+             body_height: self.base_available_height(),
+             stored_ladder_spacing_omitted: self.data.stored_ladder_spacing_omitted,
+             hangul2024_reclaimed: self.data.hangul2024_reclaimed,
++            left_stored_frame: self.edited_page_left_stored_frame(paragraphs, para_idx),
++            stored_break_underfilled: self
++                .stored_paragraph_break_is_underfilled(paragraphs, para_idx, dpi),
+         }
+     }
+ 
+@@ -1161,6 +1174,7 @@ impl TypesetState {
+             // 문단의 dirty 여부와 구현 생성 태그는 소비 지점에서 함께 확인한다.
+             stored_layout_valid: !self.data.profile.session_edited(),
+             current_page_vpos_base,
++            edited_frame_seen: self.data.edited_frame_seen,
+         }
+     }
+ 
+@@ -1199,6 +1213,165 @@ impl TypesetState {
+             })
+     }
+ 
++    /// [wedocs] 편집이 저장 줄의 자리를 옮긴 문단을 지났음을 적어 둔다.
++    pub(super) fn note_edited_frame(&mut self, para: &Paragraph) {
++        self.data.edited_frame_seen |= para.stored_flow_shifted || para.edited_frame_end.is_some();
++    }
++
++    /// [wedocs] 저장 되감김이 닫는 쪽이 저장 때만큼 차지 않았는가.
++    ///
++    /// 저장 쪽 경계는 그때의 내용이 쪽을 채운 결과다. 앞에 글을 넣으면 밀려난 몇 줄만 있는 쪽에서,
++    /// 글을 지우면 아래가 빈 쪽에서 이 경계를 만난다. 그대로 믿으면 거의 빈 쪽이 생긴다. 한글은
++    /// 편집한 뒤 다시 흘리므로, 고친 쪽(`edited_end`)과 그 뒤로 저장 쪽과 어긋난 쪽에서는 저장 때
++    /// 끝(`stored_end`)까지 찼을 때만 경계로 본다. 저장 쪽의 첫 줄에서 시작한 쪽은 어긋나지 않았다.
++    pub(super) fn stored_frame_is_underfilled(
++        &self,
++        paragraphs: &[Paragraph],
++        para_idx: usize,
++        edited_end: Option<i32>,
++        stored_end: Option<(i32, i32)>,
++        flow_height: f64,
++        dpi: f64,
++    ) -> bool {
++        if self.data.col_count != 1 {
++            return false;
++        }
++        let advance = stored_end.map_or(0, |(_, advance)| advance.max(0));
++        let Some(end) = edited_end.or_else(|| {
++            stored_end
++                .map(|(end, _)| end)
++                .filter(|_| self.edited_page_left_stored_frame(paragraphs, para_idx))
++        }) else {
++            return false;
++        };
++        flow_height + super::hwpunit_to_px(advance, dpi) * 0.5 < super::hwpunit_to_px(end, dpi)
++    }
++
++    /// [wedocs] 이 문단의 첫 줄이 닫는 저장 쪽이 저장 때만큼 차지 않았는가.
++    pub(super) fn stored_paragraph_break_is_underfilled(
++        &self,
++        paragraphs: &[Paragraph],
++        para_idx: usize,
++        dpi: f64,
++    ) -> bool {
++        self.stored_frame_is_underfilled(
++            paragraphs,
++            para_idx,
++            paragraphs[para_idx].edited_frame_end,
++            paragraphs[..para_idx]
++                .iter()
++                .rev()
++                .find_map(super::paragraph::stored_lines::stored_tail_end_and_advance_hu),
++            self.data.current_height + self.hidden_tail_height(paragraphs, para_idx, dpi),
++            dpi,
++        )
++    }
++
++    /// [wedocs] 이 문단 바로 앞에서 높이 없이 접어 둔 빈 줄들의 높이.
++    ///
++    /// 쪽 경계 앞의 빈 줄 묶음이 쪽에 다 들어가지 않으면 쪽 나누기는 남은 줄을 0 높이로 접는다. 그 줄을
++    /// 빼고 재면 가득 찬 쪽을 덜 찬 쪽으로 본다.
++    fn hidden_tail_height(&self, paragraphs: &[Paragraph], para_idx: usize, dpi: f64) -> f64 {
++        (0..para_idx)
++            .rev()
++            .take_while(|index| {
++                self.data.hidden_empty_paras.contains(index)
++                    && paragraphs[*index].text.is_empty()
++                    && paragraphs[*index].controls.is_empty()
++            })
++            .flat_map(|index| &paragraphs[index].line_segs)
++            .map(|line| {
++                super::hwpunit_to_px(line.line_height.saturating_add(line.line_spacing), dpi)
++            })
++            .sum()
++    }
++
++    /// [wedocs] 표 뒤 문단의 되감김이 표 앞에서 닫던 쪽이 저장 때만큼 차지 않았는가.
++    pub(super) fn stored_table_break_is_underfilled(
++        &self,
++        paragraphs: &[Paragraph],
++        host_idx: usize,
++        dpi: f64,
++    ) -> bool {
++        let (Some(host), Some(next)) = (paragraphs.get(host_idx), paragraphs.get(host_idx + 1))
++        else {
++            return false;
++        };
++        let Some((end, advance)) =
++            super::paragraph::stored_lines::stored_tail_end_and_advance_hu(host)
++        else {
++            return false;
++        };
++        let host_top = end.saturating_sub(advance);
++        let rewinds = next
++            .line_segs
++            .iter()
++            .find(|line| !super::is_synthetic_line_seg(line))
++            .is_some_and(|line| line.vertical_pos < host_top);
++        if !rewinds || self.data.current_items.is_empty() {
++            return false;
++        }
++        self.stored_frame_is_underfilled(
++            paragraphs,
++            host_idx,
++            next.edited_frame_end
++                .map(|edited| edited.saturating_sub(advance)),
++            Some((host_top, advance)),
++            self.data.current_height,
++            dpi,
++        )
++    }
++
++    /// [wedocs] 편집 뒤로 지금 쪽이 저장 쪽과 다른 줄에서 시작했는가. 그러면 저장 줄의 쪽 안 자리로
++    /// 이 쪽에 들어가는지를 판단하지 않는다.
++    pub(super) fn edited_page_left_stored_frame(
++        &self,
++        paragraphs: &[Paragraph],
++        para_idx: usize,
++    ) -> bool {
++        self.data.edited_frame_seen && !self.page_opens_at_stored_page_start(paragraphs, para_idx)
++    }
++
++    /// [wedocs] 지금 쪽의 첫 줄이 저장 때도 쪽의 첫 줄이었는가(저장 vpos 가 앞줄보다 작아지는 줄).
++    fn page_opens_at_stored_page_start(&self, paragraphs: &[Paragraph], para_idx: usize) -> bool {
++        let (owner, line) = match self.data.current_items.first() {
++            None => (para_idx, 0),
++            Some(
++                PageItem::FullParagraph { para_index }
++                | PageItem::Table { para_index, .. }
++                | PageItem::Shape { para_index, .. },
++            ) => (*para_index, 0),
++            Some(PageItem::PartialParagraph {
++                para_index,
++                start_line,
++                ..
++            }) => (*para_index, *start_line),
++            Some(PageItem::PartialTable {
++                para_index,
++                is_continuation: false,
++                ..
++            }) => (*para_index, 0),
++            Some(_) => return false,
++        };
++        let stored = |line: &&crate::model::paragraph::LineSeg| !super::is_synthetic_line_seg(line);
++        let Some(first) = paragraphs
++            .get(owner)
++            .and_then(|para| para.line_segs.get(line))
++            .filter(stored)
++        else {
++            return false;
++        };
++        let previous = if line > 0 {
++            paragraphs[owner].line_segs.get(line - 1).filter(stored)
++        } else {
++            paragraphs[..owner]
++                .iter()
++                .rev()
++                .find_map(|para| para.line_segs.iter().rev().find(stored))
++        };
++        previous.is_none_or(|previous| first.vertical_pos < previous.vertical_pos)
++    }
++
+     /// 저장 쪽 경계(직전 문단보다 작은 vpos)가 가리키는 옛 쪽 끝을 이미 넘침으로 건넜는가.
+     ///
+     /// 저장 사다리의 쪽 경계는 저장 당시 배치의 결과다. 현재 쪽이 저장 경계가 아니라 넘침으로
+@@ -1546,6 +1719,7 @@ impl TypesetState {
+             footnote_between_notes_margin: self.data.footnote_between_notes_margin,
+             current_zone_y_offset: self.data.current_zone_y_offset,
+             current_bottom_fixed_exclusion: self.data.current_bottom_fixed_exclusion,
++            edited_frame_seen: self.data.edited_frame_seen,
+             next_page_stored_body_origin: self
+                 .data
+                 .deferred_next_page_stored_frames
+diff --git a/src/renderer/typeset/state/data.rs b/src/renderer/typeset/state/data.rs
+index b55fa30..680b6ea 100644
+--- a/src/renderer/typeset/state/data.rs
++++ b/src/renderer/typeset/state/data.rs
+@@ -76,6 +76,8 @@ pub(in crate::renderer::typeset) struct StateView {
+     /// [#8948] 같은 문단 블록 표가 측정 높이로 자라 흐름 끝을 TAC 상한보다 실제로 밀어 올린
+     /// 쪽(`pages.len()` 기준). 그 쪽 다음 쪽에서만 옛 저장 쪽 경계를 넘침으로 건넌 것으로 본다.
+     pub(in crate::renderer::typeset) block_table_growth_page: Option<usize>,
++    /// [wedocs] 이 구역에서 편집이 저장 줄의 자리를 옮긴 곳을 이미 지났는가.
++    pub(in crate::renderer::typeset) edited_frame_seen: bool,
+     /// [#5699 H1] 이번 단에서 교정 판별이 발동한 표 (para, ctrl) — 단 flush 시
+     /// 소속 페이지의 `ladder_band_tables` 로 이관해 렌더러와 판정을 공유한다.
+     pub(in crate::renderer::typeset) current_ladder_band_tables: Vec<(usize, usize)>,
+diff --git a/src/renderer/typeset/state/transition.rs b/src/renderer/typeset/state/transition.rs
+index 02fa6f2..f34f3e6 100644
+--- a/src/renderer/typeset/state/transition.rs
++++ b/src/renderer/typeset/state/transition.rs
+@@ -34,6 +34,7 @@ impl TypesetState {
+                 omit_fresh_recalc_doc: false,
+                 ladder_band_floor: 0.0,
+                 block_table_growth_page: None,
++                edited_frame_seen: false,
+                 current_ladder_band_tables: Vec::new(),
+                 current_column: 0,
+                 col_count,
+diff --git a/src/renderer/typeset/table/block/prepare.rs b/src/renderer/typeset/table/block/prepare.rs
+index 7933b84..cf33308 100644
+--- a/src/renderer/typeset/table/block/prepare.rs
++++ b/src/renderer/typeset/table/block/prepare.rs
+@@ -1478,7 +1478,18 @@ impl TypesetEngine {
+                     )
+                     .is_some_and(|(current, previous)| {
+                         current.vertical_pos < previous.vertical_pos
+-                    });
++                    })
++                // [wedocs] 앞을 고쳐 낡은 경계는 이미 지나쳤다(`stored_reset`).
++                && !st.stored_frame_is_underfilled(
++                    paragraphs_all,
++                    para_idx,
++                    para.edited_frame_end,
++                    paragraphs_all[..para_idx].iter().rev().find_map(
++                        crate::renderer::typeset::paragraph::stored_lines::stored_tail_end_and_advance_hu,
++                    ),
++                    placement_para_start_height,
++                    self.dpi,
++                );
+             // 줄 단위로 나눌 수 없는 첫 행은 이 쪽에 통째로 남거나 통째로 넘어간다. 다음 문단의
+             // 저장 줄이 쪽을 다시 시작하면서 정확히 이 표의 점유 높이(바깥 위·아래 여백 + 선언
+             // 높이)에서 시작하면, 한/글은 표 전체를 그 문단 위 — 다음 쪽 맨 위 — 에 뒀다
+@@ -1487,6 +1498,7 @@ impl TypesetEngine {
+             // 우연히 같을 수 있고, 그 행은 저장 재시작을 행 스캐너가 따로 읽는다.
+             let successor_restarts_below_whole_table = !first_row_splittable
+                 && row_count == 1
++                && !st.stored_table_break_is_underfilled(paragraphs_all, para_idx, self.dpi)
+                 && (st.profile.hwp5_stored_pagination_layout() || st.profile.hwpx_stored_layout())
+                 && !st.profile.session_edited()
+                 && !table.common.treat_as_char
+diff --git a/src/renderer/typeset/table/block/whole_fit.rs b/src/renderer/typeset/table/block/whole_fit.rs
+index f5d79aa..5556966 100644
+--- a/src/renderer/typeset/table/block/whole_fit.rs
++++ b/src/renderer/typeset/table/block/whole_fit.rs
+@@ -275,6 +275,11 @@ impl TypesetEngine {
+         {
+             return None;
+         }
++        // [wedocs] 앞을 고쳐 이 쪽이 저장 때만큼 차지 않았으면 표를 다음 쪽 맨 위에 두던 저장 자리는
++        // 낡은 것이다. 그 자리를 쓰지 않고 지금 흐름에 놓는다.
++        if st.stored_table_break_is_underfilled(paragraphs, para_idx, self.dpi) {
++            return None;
++        }
+         let para = paragraphs.get(para_idx)?;
+         let next = paragraphs.get(para_idx + 1)?;
+         let opening = (st.current_items.is_empty()
+diff --git a/src/renderer/typeset/table/scan/runner/row_step.rs b/src/renderer/typeset/table/scan/runner/row_step.rs
+index 4599753..e3c7b47 100644
+--- a/src/renderer/typeset/table/scan/runner/row_step.rs
++++ b/src/renderer/typeset/table/scan/runner/row_step.rs
+@@ -571,6 +571,13 @@ impl TypesetEngine {
+                 || self.render_normalization.table_text_reflowed(table),
+                 |row| Self::row_has_no_text_or_controls(table, row),
+             );
++            // [wedocs] 앞을 고쳐 저장 쪽과 어긋난 뒤에는 행 안의 저장 쪽 경계가 이 쪽의 것이 아니다.
++            // 행이 통째로 들어가면 그대로 두고 다음 행을 이어 놓는다. 저장 경계를 따르면 그 행만 있는
++            // 쪽이 생긴다.
++            let whole_row_fits = whole_row_fits
++                || (st.edited_frame_seen
++                    && row_start_cut.is_empty()
++                    && consumed + cs_before + row_total <= avail_for_rows);
+             // 행 전체가 들어가도 이 행이 쪽의 마지막 행이 되고(뒤에 최소 상단 높이도 안
+             // 남음), 셀 저장 줄이 한 셀의 뒷줄을 새 원점(vpos 0)에서 다시 시작하면, 그것은
+             // 한컴이 기록한 이 행의 쪽 컷이다. 기록된 줄에서 자르고 나머지를 다음 쪽에서

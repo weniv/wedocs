@@ -130,7 +130,7 @@ const DocView = ({ bytes, format, reveal, zoom, onZoom, onReady, onLook, onDirty
         gap: () => GAP,
         onNotice: (message) => onNotice?.(message),
         onChange: ({ dirty }) => onDirty(dirty),
-        onPages: (info) => setPages((current) => (current.pages === info.pages && current.stride === info.stride ? current : info)),
+        onPages: (info) => setPages((current) => (current.pages === info.pages && current.stride === info.stride && JSON.stringify(current.papers || null) === JSON.stringify(info.papers || null) ? current : info)),
       });
     } catch (error) {
       // 열기 검사를 지나도 속이 깨진 문서는 화면 전체가 멈추지 않게 알리고 이 탭만 비워 둔다
@@ -207,6 +207,8 @@ const DocView = ({ bytes, format, reveal, zoom, onZoom, onReady, onLook, onDirty
   const stride = pages.stride || pageHeight + GAP;
   const totalHeight = pages.pages * stride - GAP;
   const scale = zoom / 100;
+  // 구역마다 용지가 다른 Word 문서: 넓은 쪽(가로 쪽)에 맞춰 자리를 잡고 쪽들을 가운데로 맞춘다
+  const fullWidth = Math.max(pageWidth, ...(pages.papers || []).map((paper) => paper.width));
 
   // 편집기 생성 직후에는 용지 여백 변수가 아직 DOM에 없다. 변수를 적용한 뒤
   // 다시 재야 첫 판의 빈 칸 높이에 위 여백이 중복으로 들어가지 않는다.
@@ -225,14 +227,17 @@ const DocView = ({ bytes, format, reveal, zoom, onZoom, onReady, onLook, onDirty
 
   return (
     <div className="workspace" ref={workspaceRef}>
-      <div className="zoom-box" style={{ width: pageWidth * scale, height: totalHeight * scale }}>
-        <div className="kodocs" style={{ ...vars, transform: scale === 1 ? "none" : `scale(${scale})`, width: pageWidth }}>
+      <div className="zoom-box" style={{ width: fullWidth * scale, height: totalHeight * scale }}>
+        <div className="kodocs" style={{ ...vars, left: ((fullWidth - pageWidth) / 2) * scale, transform: scale === 1 ? "none" : `scale(${scale})`, width: pageWidth }}>
           <div className="sheets" aria-hidden="true">
-            {Array.from({ length: pages.pages }, (_, index) => (
-              <div key={index} className="sheet" style={{ top: index * stride, height: pageHeight }}>
-                <span className="sheet-number">{index + 1}</span>
-              </div>
-            ))}
+            {Array.from({ length: pages.pages }, (_, index) => {
+              const paper = pages.papers?.[index];
+              return (
+                <div key={index} className="sheet" style={{ top: index * stride, height: paper?.height ?? pageHeight, ...(paper && { left: paper.x, right: "auto", width: paper.width }) }}>
+                  <span className="sheet-number">{index + 1}</span>
+                </div>
+              );
+            })}
           </div>
           <div ref={mountRef} className="mount" style={{ minHeight: totalHeight }} />
         </div>
@@ -465,9 +470,9 @@ const App = () => {
     if (printBusy.current) return;
     printBusy.current = true;
     try {
-      const pages = await documentPages(editorRef.current);
+      const load = () => documentPages(editorRef.current);
       return await showPrintPreview({
-        pages, title: nameRef.current, primary,
+        source: await load(), reload: load, title: nameRef.current, primary,
         onPrint: () => api.print(),
         onExportPdf: () => api.exportPdf({ suggestedName: stripDocExtension(nameRef.current) }),
       });

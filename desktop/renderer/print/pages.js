@@ -21,15 +21,40 @@ export const withTimeout = async (task, ms, message) => {
   }
 };
 
+const PAPER_MM = [148, 182, 210, 215.9, 257, 279.4, 297, 355.6, 364, 420, 431.8];
+/**
+ * 문서에 적힌 A4는 209.9×296.7mm처럼 조금 모자랄 때가 있다. 그대로 넘기면 프린터가 사용자 지정 용지로 본다.
+ * 표준 용지와 0.4mm 안쪽으로만 다르면 표준 크기로 맞춘다. 안의 글과 그림은 늘리지 않는다.
+ */
+export const paperPoints = (points) => {
+  const mm = points * 25.4 / 72, standard = PAPER_MM.find((size) => Math.abs(size - mm) <= 0.4);
+  return Math.round((standard ?? mm) * 72 / 25.4 * 1000) / 1000;
+};
+
+const imageUrls = (root) => {
+  const urls = new Set([...root.querySelectorAll("img[src]:not(.ProseMirror-separator)")].map((img) => img.src));
+  for (const node of root.querySelectorAll("image")) {
+    const url = node.getAttribute("href") || node.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+    if (/^(?:data|blob):/.test(url || "")) urls.add(url);
+  }
+  return [...urls];
+};
+
 export const waitForResources = async (root) => {
   // 새로 그린 글이 쓰는 글꼴도 로딩을 시작하게 한다.
   root.getBoundingClientRect();
-  await withTimeout(Promise.all([
-    root.ownerDocument.fonts.ready,
-    ...[...root.querySelectorAll("img[src]:not(.ProseMirror-separator)")].map(async (img) => {
-      try { await img.decode(); } catch { throw new Error("그림을 불러오지 못했어요. 문서의 그림을 확인한 뒤 다시 인쇄해 주세요."); }
-    }),
-  ]), 30000, "글꼴·그림을 준비하는 데 시간이 오래 걸려요. 잠시 후 다시 시도해 주세요.");
+  const late = "글꼴·그림을 준비하는 데 시간이 오래 걸려요. 잠시 후 다시 시도해 주세요.";
+  await withTimeout(root.ownerDocument.fonts.ready, 60000, late);
+  // 시간은 그림마다 센다. 그림이 수백 장인 문서도 하나씩 풀리면 끝까지 기다린다.
+  const queue = imageUrls(root);
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (queue.length) {
+      const img = new Image();
+      img.src = queue.pop();
+      try { await withTimeout(img.decode(), 30000, late); }
+      catch (error) { throw error.message === late ? error : new Error("그림을 불러오지 못했어요. 문서의 그림을 확인한 뒤 다시 인쇄해 주세요."); }
+    }
+  }));
 };
 
 export const nextLayout = () => new Promise((resolve) => {

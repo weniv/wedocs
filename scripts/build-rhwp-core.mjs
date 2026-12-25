@@ -29,6 +29,11 @@ const provenance = { upstream, core, patches: patchHashes };
 const inspectSource = () => coreSourceState(source, { commit: upstream.commit, patchPaths: patchSourcePaths(patchDir) });
 const run = (file, args, cwd = source, extra = {}) => execFileSync(file, args, { cwd, stdio: "inherit", ...extra });
 
+// 표본 문서까지 받으면 수 GB라, 코어를 만드는 데 읽는 폴더만 받는다.
+const SPARSE = ["/*", "!/*/", "/src/", "/crates/", "/vendor/", "/assets/", "/data/", "/template/", "/licenses/", "/scripts/wasm-pack-locked.*", "/.config/",
+  "/bindings/Native/", "/tools/rhwp-subsecond/", "/tools/batch-convert/", "/tools/llm_verifier/", "/tools/*.toml",
+  "/saved/*.hwp", "/saved/*.hwpx", "/mydocs/manual/*.md", "/mydocs/manual/recipes/", "/mydocs/tech/agent_roadmap/*.md"];
+
 fs.mkdirSync(work, { recursive: true });
 if (fs.existsSync(path.join(source, "Cargo.toml"))) {
   verifyPreparedSource(prepared, provenance, inspectSource);
@@ -46,11 +51,12 @@ if (fs.existsSync(path.join(source, "Cargo.toml"))) {
   if (available) shareLocalCoreObjects(local, source);
   run("git", ["config", "core.autocrlf", "false"]);
   run("git", ["config", "core.longpaths", "true"]);
+  run("git", ["sparse-checkout", "set", "--no-cone", ...SPARSE], source, { env: { ...process.env, MSYS_NO_PATHCONV: "1" } });
   if (available) {
     run("git", ["checkout", "--quiet", "--detach", upstream.commit]);
   } else {
     run("git", ["remote", "add", "origin", upstream.repository]);
-    run("git", ["fetch", "--depth=1", "origin", upstream.commit]);
+    run("git", ["fetch", "--filter=blob:none", "--depth=1", "origin", upstream.commit]);
     run("git", ["checkout", "--detach", "FETCH_HEAD"]);
   }
   for (const name of patches) {
@@ -105,11 +111,16 @@ if (!versionOf("rustc").startsWith(`rustc ${core.rustToolchain} `)) throw new Er
 if (versionOf("wasm-pack") !== `wasm-pack ${core.wasmPackVersion}`) throw new Error(`wasm-pack ${core.wasmPackVersion}가 필요해요.`);
 if (versionOf("wasm-bindgen") !== `wasm-bindgen ${core.wasmBindgenVersion}`) throw new Error(`wasm-bindgen-cli ${core.wasmBindgenVersion}가 필요해요.`);
 const args = ["--target", "web", "--out-dir", "pkg", "--release", "--no-opt", "--mode", "no-install"];
+// 앱은 PDF 가져오기를 쓰지 않는다. 빼면 WASM이 작아지고 PDF 해석기가 함께 실리지 않는다.
+const cargoArgs = ["--no-default-features", "--features", core.cargoFeatures.join(",")];
 // upstream wrapper가 cargo metadata와 build 모두 Cargo.lock을 고정한다.
 if (process.platform === "win32") {
-  run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(source, "scripts/wasm-pack-locked.ps1"), ...args], source, { env: buildEnv });
+  // `-File`로 넘기면 PowerShell이 `--`를 먹는다. 배열로 직접 준다.
+  const literal = (value) => `'${value.replaceAll("'", "''")}'`;
+  const command = `& ${literal(path.join(source, "scripts/wasm-pack-locked.ps1"))} -WasmPackArguments @(${[...args, "--", ...cargoArgs].map(literal).join(",")}); exit $LASTEXITCODE`;
+  run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], source, { env: buildEnv });
 } else {
-  run("bash", [path.join(source, "scripts/wasm-pack-locked.sh"), ...args], source, { env: buildEnv });
+  run("bash", [path.join(source, "scripts/wasm-pack-locked.sh"), ...args, "--", ...cargoArgs], source, { env: buildEnv });
 }
 
 verifyPreparedSource(prepared, provenance, inspectSource);
@@ -141,7 +152,7 @@ try {
   const hashes = Object.fromEntries([...assets, "LICENSE", "README.md", "package.json"].map((name) => [name, hash(fs.readFileSync(path.join(stage, name)))]));
   fs.writeFileSync(path.join(stage, "build.json"), JSON.stringify({
     ...upstream, coreVersion: core.version, rustToolchain: core.rustToolchain,
-    wasmPackVersion: core.wasmPackVersion, wasmBindgenVersion: core.wasmBindgenVersion,
+    wasmPackVersion: core.wasmPackVersion, wasmBindgenVersion: core.wasmBindgenVersion, cargoFeatures: core.cargoFeatures,
     optimization: "cargo-release-no-wasm-opt", pathRemapping: true,
     cargoLockHash: hash(fs.readFileSync(path.join(source, "Cargo.lock"))), patches: patchHashes, hashes,
   }, null, 2) + "\n");

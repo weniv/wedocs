@@ -235,7 +235,7 @@ test("Studio SDK 누락은 세 산출물을 보존하고 정상 재시도는 함
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /origin\.d\.ts/);
   assert.deepEqual(hashes(desktop), before);
-  for (const name of ["origin.d.ts", "document-agent-contract.js", "index.d.ts"]) write(path.join(source, "npm/editor", name), "SDK fixture " + name);
+  for (const name of ["origin.d.ts", "document-agent-contract.js", "password-save-contract.js", "index.d.ts"]) write(path.join(source, "npm/editor", name), "SDK fixture " + name);
   write(path.join(source, "LICENSE"), "MIT fixture");
   write(path.join(source, "rhwp-studio/dist/assets/rhwp_bg-fixture.wasm"), fs.readFileSync(path.join(repo, "desktop/rhwp-core/rhwp_bg.wasm")));
   for (const name of ["@noble/hashes", "canvaskit-wasm", "pixelmatch", "pngjs"]) {
@@ -256,7 +256,7 @@ test("제품 빌드 검증은 Studio·Node 코어 혼합과 파일 변경을 거
   const core = verifyRhwpCore(coreDir).build, version = json(path.join(repo, "scripts/rhwp-version.json"));
   write(path.join(studio, "index.html"), "synthetic Studio");
   write(path.join(studio, "assets/rhwp_bg-fixture.wasm"), fs.readFileSync(path.join(coreDir, "rhwp_bg.wasm")));
-  for (const name of ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "index.d.ts", "LICENSE"]) write(path.join(sdk, name), "SDK " + name);
+  for (const name of ["index.js", "transport.js", "origin.js", "origin.d.ts", "document-agent-contract.js", "password-save-contract.js", "index.d.ts", "LICENSE"]) write(path.join(sdk, name), "SDK " + name);
   const patchDir = path.join(repo, "patches/rhwp-studio");
   const patches = Object.fromEntries(fs.readdirSync(patchDir).sort().map((name) => [name, digest(fs.readFileSync(path.join(patchDir, name)))]));
   const manifest = { ...version, core, patches, hashes: Object.fromEntries(Object.entries(hashes(studio)).map(([name, value]) => [name.replaceAll("\\", "/"), value])), sdkHashes: hashes(sdk) };

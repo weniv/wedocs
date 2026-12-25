@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { addRowAfter, mergeCells, CellSelection } from "prosemirror-tables";
 import { DocxDocument } from "../desktop/docx/package.js";
@@ -14,6 +14,8 @@ import { createBlankDocument } from "../desktop/docx/blank.js";
 import { runCommand } from "../desktop/docx/commands.js";
 import { fillBlankDocument } from "../desktop/docx/ops.js";
 import { formatNumber } from "../desktop/docx/numbering.js";
+import { parseXml } from "../desktop/common/xml.js";
+import { docxCss } from "../desktop/renderer/editor/docx/css.js";
 import { blockList, paragraphText, tableGrid } from "../desktop/docx/text.js";
 import { FORMATS, formatOfName } from "../desktop/formats.js";
 import { docToDocx, docxToDoc } from "../desktop/renderer/editor/docx/convert.js";
@@ -82,6 +84,24 @@ test("DOCX: 스타일·테마 글꼴·목록 들여쓰기를 Word처럼 겹친�
   assert.ok(para.numbering);
   const count = doc.numbering.counter();
   assert.equal(count(para.numbering.numId, 0).text, "●");
+});
+
+test("DOCX: 쪽 나누기 규칙과 한글·영문 사이 간격을 스타일까지 읽는다", () => {
+  const doc = sample();
+  const read = (inner) => doc.header.paraPr(doc.header.paraId({ pStyle: "a0" }, parseXml(`<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:pPr>`).root));
+  const on = read('<w:keepNext/><w:keepLines/><w:widowControl/><w:autoSpaceDE/><w:autoSpaceDN/>');
+  assert.deepEqual([on.keepWithNext, on.keepLines, on.widowControl, on.autoSpace], [true, true, true, { latin: true, digit: true }]);
+  const off = read('<w:keepNext w:val="0"/><w:widowControl w:val="0"/><w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/>');
+  assert.deepEqual([off.keepWithNext, off.keepLines, off.widowControl, off.autoSpace], [false, false, false, { latin: false, digit: false }]);
+  // 한글 낱말 가운데서도 줄을 바꾸는 문단 (한국어 Word의 기본 스타일)
+  assert.deepEqual([read('<w:wordWrap w:val="0"/>').breakWords, read("<w:wordWrap/>").breakWords], [true, false]);
+  assert.match(docxCss(doc.header), new RegExp(`\\.pp-${read('<w:wordWrap w:val="0"/>').id}\\{[^}]*word-break:normal`));
+  // 문장 부호를 여백으로 내미는 것은 호환 모드 14 이하의 문서만 (견본은 지금 Word가 만든 15)
+  assert.equal(read("<w:overflowPunct/>").hangPunct, false);
+  const files = unzipSync(fs.readFileSync(FIXTURE));
+  const old = DocxDocument.load(zipSync({ ...files, "word/settings.xml": strToU8(strFromU8(files["word/settings.xml"]).replace(/(w:name="compatibilityMode"[^>]*w:val=")15"/, '$114"')) }));
+  const oldRead = (inner) => old.header.paraPr(old.header.paraId({}, parseXml(`<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:pPr>`).root));
+  assert.deepEqual([oldRead("<w:keepNext/>").hangPunct, oldRead('<w:overflowPunct w:val="0"/>').hangPunct], [true, false]);
 });
 
 test("DOCX: 번호 모양", () => {

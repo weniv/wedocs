@@ -607,6 +607,22 @@ button:disabled {
   pointer-events: none;
 }
 
+/* Word처럼 칸이 나뉜 자리의 위·아래를 가로선으로 닫는다 (--cut: 표의 가로선) */
+.page-gap-mask.has-cut::before,
+.page-gap-mask.has-cut::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 2px;
+  right: 2px;
+  border-top: var(--cut);
+}
+
+.page-gap-mask.has-cut::after {
+  top: auto;
+  bottom: 0;
+}
+
 /* 쪽 번호 (문서 쪽 번호 설정: 아래·위 여백에 그린다) */
 .page-numbers {
   position: absolute;
@@ -626,6 +642,50 @@ button:disabled {
   line-height: 1.6;
   text-indent: 0;
   white-space: pre;
+}
+
+/* Word 문서의 머리글·바닥글 (docx/running.js). 화면에서는 Word처럼 흐리게, 인쇄에서는 제 색으로 */
+.docx-running {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.docx-running-front,
+.docx-running-notes,
+.docx-running-back {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+}
+
+.docx-running-front {
+  z-index: 2147483003; /* 쪽 사이로 나뉜 표의 가림막보다 위 */
+  opacity: 0.6;
+}
+
+/* 각주·미주는 본문이라 흐리게 하지 않는다 */
+.docx-running-notes {
+  z-index: 2147483003;
+}
+
+/* 워터마크처럼 글 뒤에 놓은 것은 본문 밑에 */
+.docx-running-back {
+  z-index: -1;
+}
+
+.docx-running.is-printing .docx-running-front {
+  opacity: 1;
+}
+
+.docx-running-box {
+  position: absolute;
 }
 
 /* 다음 쪽 첫머리에 다시 그린 제목 행 */
@@ -713,6 +773,17 @@ button:disabled {
 .hwp-pic.is-block {
   display: block;
   margin: 2pt 0;
+}
+
+/* 글이 옆을 감싸는 그림 (Word 문서. 자리와 여백은 docx/objects.js의 placeWrapped가 정한다) */
+.hwp-pic.is-wrapped {
+  display: block;
+  line-height: inherit; /* 문단의 줄 높이(1lh)로 비켜 갈 자리를 잡는다 */
+  text-indent: 0;
+}
+
+.hwp-pic.is-wrapped > * {
+  display: block;
 }
 
 /* 글 위아래로 자리를 차지하는 그림 뒤에는 빈 줄을 두지 않는다 (한글은 그림 높이만큼만) */
@@ -885,6 +956,11 @@ button:disabled {
 
 .hwp-tab-leader-solid {
   background: linear-gradient(currentColor, currentColor) 0 72% / 100% 1px no-repeat;
+}
+
+/* 밑줄 그은 탭 (서명란 등) */
+.hwp-tab-underline {
+  background: linear-gradient(currentColor, currentColor) 0 84% / 100% 1px no-repeat;
 }
 
 .hwp-tab-leader-dash {
@@ -1548,7 +1624,7 @@ button:disabled {
 }
 
 /* 쪽 경계에서 표를 행 사이로 나누는 빈 행 */
-.kodocs-editor tr.page-gap-row td {
+.kodocs-editor tr.page-gap-row > td {
   padding: 0 !important;
   border: 0 !important;
   background: transparent !important;
@@ -1575,6 +1651,11 @@ button:disabled {
 .kodocs-editor .docx-page-break.is-mid {
   display: block;
   height: 0;
+}
+
+.print-preview-paper .docx-page-break,
+.print-output .docx-page-break {
+  visibility: hidden;
 }
 
 /* Word 문서 그림 메뉴 (components/PictureBar.jsx) */

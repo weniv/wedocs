@@ -105,9 +105,13 @@ const withGaps = (doc, hints, gaps) => (gaps === DecorationSet.empty ? hints : h
 
 // 빈 칸 화면. spec: { type: "block" | "row" | "inline", height, cols?, header?, headTop?, lead? }
 // lead: 쪽 사이를 덮는 판(mask)과 되풀이할 제목 행. 빈 칸 위치를 기준으로 놓는다
-const maskDom = ({ top, height, left, width, bottom, gap }) => {
+const maskDom = ({ top, height, left, width, bottom, gap, cut }) => {
   const mask = document.createElement("span");
   mask.className = "page-gap-mask";
+  if (cut) {
+    mask.classList.add("has-cut");
+    mask.style.setProperty("--cut", cut);
+  }
   mask.style.top = `${top}px`;
   mask.style.height = `${height}px`;
   mask.style.left = `${left - 2}px`;
@@ -230,8 +234,9 @@ const pageNumbersDom = (labels) => {
 /**
  * @param {{ page: () => { width, height, left, right, top, bottom, header, footer }, gap: () => number, onPages: (info) => void, prepare?: (view) => boolean }} options
  *   prepare: 재기 전에 형식이 화면을 맞춘다 (HWPX 줄 나눔 따르기). 바꾼 것이 있으면 true
+ *   running: 구역과 머리글·바닥글 (docx/running.js). 구역이 새 쪽에서 시작하게 하고, 머리글이 여백보다 큰 쪽은 본문 자리를 줄인다
  */
-export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
+export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare, keepOf, running }) =>
   new Plugin({
     key: paginationKey,
     state: {
@@ -268,14 +273,23 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
       let expects = [];
       const layoutOnce = () => {
         const geometry = page();
-        const H = (geometry.height / 100) * PT_TO_PX;
+        // 구역 (DOCX). 구역마다 용지가 다르면 쪽은 가장 긴 용지의 높이로 벌려 놓고, 짧은 쪽은 본문 자리(inset)를 줄인다
+        const sections = running?.sectionsIn(view.state.doc) || [];
+        const H = ((running?.tall() || geometry.height) / 100) * PT_TO_PX;
         const T = ((geometry.top + geometry.header) / 100) * PT_TO_PX;
         const B = ((geometry.bottom + geometry.footer) / 100) * PT_TO_PX;
         const G = gap();
         const stride = H + G;
-        const bodyTop = (k) => k * stride + T;
-        const bodyBottom = (k) => k * stride + H - B;
-        const bodyHeight = H - T - B;
+        const inset = (k, side) => (running ? (running.inset(k)[side] / 100) * PT_TO_PX : 0);
+        const bodyTop = (k) => k * stride + T + inset(k, "header");
+        const noteRoom = []; // 쪽 → 각주가 차지한 높이 (구분선 포함)
+        const bodyBottom = (k) => k * stride + H - B - inset(k, "footer") - (noteRoom[k] || 0);
+        // 한 쪽에 들어가는 높이. 머리글이 쪽마다 다르면 둘째 쪽을 기준으로 본다 (첫 쪽만 다른 문서가 많다)
+        const bodyHeight = bodyBottom(1) - bodyTop(1);
+        const papers = running?.papers() || null; // 쪽마다의 종이 (모두 같으면 null)
+        /** k쪽 다음 쪽에 들어가는 높이 */
+        const nextHeight = (k) => (papers ? bodyBottom(k + 1) - bodyTop(k + 1) : bodyHeight);
+        const paperHeight = (k) => (papers?.[k] || papers?.at(-1))?.height ?? H;
         const pageOf = (y) => Math.max(0, Math.floor(y / stride));
         const state = view.state;
         const plugin = paginationKey.getState(state);
@@ -327,6 +341,8 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           if (mid.length) innerBreaks.set(pos, mid);
           if (found.some((b) => b.tail) && topNodes[index + 1]) breakAfter.add(topNodes[index + 1].pos);
         });
+        // 구역 (DOCX w:sectPr): 이어서 시작하는 구역이 아니면 새 쪽에서 시작한다
+        for (const section of sections.slice(1)) if (section.newPage && topNodes[section.index]) breakAfter.add(topNodes[section.index].pos);
         // 문서 끝의 빈 문단들은 문서 끝으로 본다 (글꼴 차이로 조금 넘친 빈 줄 때문에 빈 쪽을 하나 더 만들지 않는다)
         let tailFrom = topNodes.length;
         while (tailFrom > 0 && topNodes[tailFrom - 1].node.isTextblock && topNodes[tailFrom - 1].node.content.size === 0) tailFrom -= 1;
@@ -339,16 +355,50 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           }
           return true;
         };
+        // 각주: 번호가 놓인 줄과 같은 쪽 아래에 내용을 둔다. 그만큼 그 쪽의 본문 자리(bodyBottom)가 줄어든다
+        const noteRefs = running?.notesIn(state.doc) || [];
+        const notesOn = []; // 쪽 → 그 쪽에 놓은 각주
+        const notesBetween = (from, to) => {
+          if (!noteRefs.length) return [];
+          let low = 0, high = noteRefs.length;
+          while (low < high) { const mid = (low + high) >> 1; if (noteRefs[mid].pos < from) low = mid + 1; else high = mid; }
+          let end = low;
+          while (end < noteRefs.length && noteRefs[end].pos < to) end += 1;
+          return noteRefs.slice(low, end);
+        };
+        const noteNeed = (k, refs) => (refs.length ? refs.reduce((sum, ref) => sum + ref.height, notesOn[k]?.length ? 0 : running.separatorHeight()) : 0);
+        const putNotes = (k, refs) => {
+          if (!refs?.length) return;
+          noteRoom[k] = (noteRoom[k] || 0) + noteNeed(k, refs);
+          (notesOn[k] ||= []).push(...refs);
+        };
+        const takeNotes = (k, refs) => {
+          if (!refs?.length || !notesOn[k]) return;
+          notesOn[k] = notesOn[k].filter((ref) => !refs.includes(ref));
+          noteRoom[k] = notesOn[k].length ? noteRoom[k] - refs.reduce((sum, ref) => sum + ref.height, 0) : 0;
+        };
+        /** 문단의 각주 번호들을 줄별로 */
+        const notesByLine = (refs, lines) => {
+          const out = [];
+          for (const ref of refs) {
+            const el = view.nodeDOM(ref.pos), r = el?.nodeType === 1 ? rectOf(el) : null;
+            const middle = r ? (r.top + r.bottom) / 2 : -Infinity;
+            let i = lines.length - 1;
+            while (i > 0 && lines[i].top > middle) i -= 1;
+            (out[i] ||= []).push(ref);
+          }
+          return out;
+        };
         /** 맨 위 블록(index)이 쪽 k에서 bottom까지 들어가는가 (넘침 여유 포함) */
-        const fitsPage = (ctx, index, k, bottom) => {
-          if (bottom <= bodyBottom(k) + 0.5) return true;
-          if (!ctx.top || !startsNext(index) || bottom > bodyBottom(k) + SLACK) return false;
+        const fitsPage = (ctx, index, k, bottom, refs = []) => {
+          if (bottom + noteNeed(k, refs) <= floorOf(ctx, k) + 0.5) return true;
+          if (!ctx.top || refs.length || notesOn[k]?.length || !startsNext(index) || bottom > bodyBottom(k) + SLACK) return false;
           slackPages.add(k);
           return true;
         };
 
         /** 문단의 줄들: 글자 상자를 줄로 묶고, 줄 사이 경계는 위아래 글자 상자의 가운데로 본다 */
-        const lineBoxes = (p) => {
+        const lineBoxes = (p, node) => {
           const rects = [];
           const collect = (parent) => {
             for (let item = parent.firstChild; item; item = item.nextSibling) {
@@ -383,8 +433,14 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           const pr = rectOf(p);
           const cs = getComputedStyle(p);
           const contentTop = pr.top + px(cs.borderTopWidth) + px(cs.paddingTop);
-          if (!lines.length) return [{ top: contentTop, glyph: pr.bottom }];
-          return lines.map((line, i) => ({ top: i === 0 ? contentTop : (lines[i - 1].bottom + line.top) / 2, glyphTop: line.top, glyph: line.bottom, anchor: line.anchor }));
+          if (!lines.length) return [{ top: contentTop, glyph: pr.bottom, low: pr.bottom }];
+          const contentBottom = pr.bottom - px(cs.borderBottomWidth) - px(cs.paddingBottom);
+          const tops = lines.map((line, i) => (i === 0 ? contentTop : (lines[i - 1].bottom + line.top) / 2));
+          // low: 쪽에 들어가야 하는 아래 끝. 한글은 글자가 들어가면 그 쪽에 두고, Word는 줄 전체가 들어가야 한다
+          // (한 줄보다 넓힌 배수 줄 간격의 여분은 잘려도 된다)
+          const keep = node && keepRules(node);
+          const lowOf = (line, i) => { const end = tops[i + 1] ?? contentBottom; return Math.max(line.bottom, end - (end - tops[i]) * (keep.spare || 0)); };
+          return lines.map((line, i) => ({ top: tops[i], glyphTop: line.top, glyph: line.bottom, low: keep ? lowOf(line, i) : line.bottom, anchor: line.anchor }));
         };
 
         /** 줄 첫 글자의 문서 자리 (그 앞에 빈 칸을 넣는다). 화면 좌표 대신 글 노드 안에서 그 줄에 놓인 첫 글자를 찾는다 */
@@ -421,8 +477,9 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           const table = ctx.table;
           if (!table || table.leads.has(k)) return null;
           table.leads.add(k);
+          const end = table.ends.get(k) ?? bodyBottom(k);
           return {
-            mask: { top: bodyBottom(k) - top, height: bodyTop(k + 1) - bodyBottom(k), left: table.left - left, width: table.width, bottom: B, gap: G },
+            mask: { top: end - top, height: bodyTop(k + 1) - end, left: table.left - left, width: table.width, bottom: k * stride + paperHeight(k) - end, gap: stride - paperHeight(k), cut: table.cut },
             header: ctx.head ? table.header : null,
             headTop: bodyTop(k + 1) - top,
           };
@@ -477,6 +534,38 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           return 0;
         };
 
+        const keepRules = (node) => (keepOf && node.isTextblock ? keepOf(node) : null);
+        /** 쪽에 처음 놓을 줄 수: 문단을 통째로 지키거나, 한 줄만 떨어지지 않게 두 줄부터 */
+        const firstLines = (keep, count) => (keep?.lines ? count : keep?.widow === false ? 1 : count <= 3 ? count : 2);
+        /** 쪽 k에서 이 문맥의 글이 닿을 수 있는 아래 끝 (Word 표의 칸 안에서는 칸의 아래 여백을 남긴다) */
+        const floorOf = (ctx, k) => bodyBottom(k) - (ctx.foot || 0);
+        /** 이 블록이 쪽 끝에 놓이려면 적어도 들어가야 하는 부분의 아래 끝 (빈 칸이 없는 자리) */
+        const headBottom = (node, el) => {
+          if (node.isTextblock) {
+            const lines = lineBoxes(el, node), keep = keepRules(node), n = lines.length;
+            return lines[firstLines(keep, n) - 1].low;
+          }
+          const row = el.tagName === "TABLE" || el.querySelector("table") ? el.querySelector("tr:not(.page-gap)") : null;
+          const r = rectOf(row || el);
+          return row && r.bottom - r.top > bodyHeight / 2 ? r.top + 24 : r.bottom;
+        };
+        /** '다음 단락과 함께'로 이어진 묶음이 이 쪽에 다 들어가지 않는가 (묶음의 첫 문단에서 묻는다) */
+        const leavesNextBehind = (index, top, k, dy) => {
+          let i = index;
+          while (i + 1 < topNodes.length) {
+            const next = topNodes[i + 1], hint = hintAt.get(next.pos);
+            if (innerBreaks.has(topNodes[i].pos) || next.node.attrs.pageBreak || hint?.pageBreak || hint?.pageStart || breakAfter.has(next.pos)) return false;
+            i += 1;
+            if (!keepRules(next.node)?.next) break;
+          }
+          const el = i > index ? view.nodeDOM(topNodes[i].pos) : null;
+          if (!el || el.nodeType !== 1) return false;
+          const limit = bodyBottom(k) + 0.5 - dy;
+          if (rectOf(el).bottom <= limit) return false;
+          const need = headBottom(topNodes[i].node, el);
+          return need > limit && need - top <= nextHeight(k);
+        };
+
         // 흐름(문서 맨 위 또는 칸 안)의 블록들을 차례로 놓는다. dy: 앞에서 민 높이. 돌려주는 값: 이 흐름 안에서 더 민 높이
         const flow = (parent, start, dy, ctx) => {
           let extra = 0;
@@ -486,6 +575,11 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             const { node, pos, index } = items[i];
             const el = view.nodeDOM(pos);
             if (!el || el.nodeType !== 1) continue;
+            if (ctx.top && index === 0 && bodyTop(0) > T + 0.5) {
+              // 첫 쪽 머리글이 위 여백보다 크다: 본문을 그만큼 내려 시작한다
+              specs.push({ type: "block", pos, height: bodyTop(0) - T });
+              extra += bodyTop(0) - T;
+            }
             if (ctx.top) extra += corrections.get(pos) || 0;
             // 한 줄에 나란히 놓인 표들은 한 덩어리로 (줄을 통째로 다음 쪽으로)
             if (hintAt.get(pos)?.side?.first) {
@@ -524,8 +618,12 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           }
           const seen = ctx.top ? expect(first.pos, rects[0].top + dy + added) : null;
           const k = pageOf(top + dy + added);
-          if (fitsPage(ctx, first.index, k, bottom + dy + added)) return added;
-          if (top + dy + added <= bodyTop(k) + ctx.head + margin + 2) return added;
+          const refs = notesBetween(first.pos, group.at(-1).pos + group.at(-1).node.nodeSize);
+          if (fitsPage(ctx, first.index, k, bottom + dy + added, refs) || top + dy + added <= bodyTop(k) + ctx.head + margin + 2) {
+            putNotes(k, refs);
+            return added;
+          }
+          putNotes(k + 1, refs);
           const height = bodyTop(k + 1) + ctx.head - (top + dy + added);
           const shift = pushBlock(tables[0], { type: "block", pos: first.pos, height, inline: true, lead: leadOf(ctx, k, top + dy + added - margin, ctx.left) });
           if (seen) seen.top += shift;
@@ -543,44 +641,86 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           }
           if (ctx.top) notePage(pos, r.top + dy + added);
           const seen = ctx.top ? expect(pos, r.top + dy + added) : null;
-          const k = pageOf(r.top + dy + added);
+          let k = pageOf(r.top + dy + added);
           const breaks = ctx.top ? innerBreaks.get(pos) : null;
+          const keep = ctx.top ? keepRules(node) : null;
+          const toNextPage = (page, top) => {
+            const shift = pushBlock(el, { type: "block", pos, height: bodyTop(page + 1) + ctx.head - top, lead: leadOf(ctx, page, top - px(getComputedStyle(el).marginTop), ctx.left) });
+            if (seen) seen.top += shift;
+            return shift;
+          };
+          if (keep?.next && r.top + dy + added > bodyTop(k) + 0.5 && leavesNextBehind(index, r.top, k, dy + added)) {
+            added += toNextPage(k, r.top + dy + added);
+            k += 1;
+          }
           if (breaks) return added + breakFlow(node, pos, el, breaks, dy + added, ctx, seen);
           // 쪽 나누기 직전의 빈 줄은 글을 담지 않는다. 그 줄만 다음 쪽으로
           // 넘기면 뒤 제목의 강제 쪽 나누기가 빈 쪽을 하나 더 만든다.
           if (ctx.top && node.isTextblock && node.content.size === 0 && startsNext(index)) return added;
-          if (fitsPage(ctx, index, k, r.bottom + dy + added)) return added;
+          const refs = notesBetween(pos, pos + node.nodeSize);
+          if (fitsPage(ctx, index, k, r.bottom + dy + added, refs)) {
+            putNotes(k, refs);
+            return added;
+          }
           const margin = px(getComputedStyle(el).marginTop);
           if (!node.isTextblock) {
             const top = r.top + dy + added;
-            if (top <= bodyTop(k) + ctx.head + 0.5) return added;
+            const stays = top <= bodyTop(k) + ctx.head + 0.5;
+            putNotes(stays ? k : k + 1, refs);
+            if (stays) return added;
             const height = bodyTop(k + 1) + ctx.head - top;
             return added + pushBlock(el, { type: "block", pos, height, lead: leadOf(ctx, k, top - margin, ctx.left) });
           }
-          const lines = lineBoxes(el);
+          const lines = lineBoxes(el, node);
           let pLeft = null;
-          lines.forEach((line, i) => {
-            // 줄 간격보다 큰 글꼴은 문단/줄 상자 위로 올라올 수 있다.
-            // 실제 글자 윗변까지 다음 쪽 본문 안으로 옮긴다.
-            const top = Math.min(i === 0 ? r.top : line.top, line.glyphTop ?? Infinity) + dy + added;
-            const lk = pageOf(top);
-            if (line.glyph + dy + added <= bodyBottom(lk) + 0.5 || top <= bodyTop(lk) + ctx.head + 0.5) return;
-            const height = bodyTop(lk + 1) + ctx.head - top;
-            if (i === 0) {
-              const shift = pushBlock(el, { type: "block", pos, height, lead: leadOf(ctx, lk, top - margin, ctx.left) });
-              added += shift;
-              if (seen) seen.top += shift;
-              return;
+          // 줄 간격보다 큰 글꼴은 문단/줄 상자 위로 올라올 수 있다.
+          // 실제 글자 윗변까지 다음 쪽 본문 안으로 옮긴다.
+          const topOf = (i) => Math.min(i === 0 ? r.top : lines[i].top, lines[i].glyphTop ?? Infinity) + dy + added;
+          let from = 0; // 지금 쪽에 놓인 이 문단의 첫 줄
+          /** i번째 줄이 넘칠 때 실제로 다음 쪽으로 넘길 첫 줄: 한 줄만 앞 쪽이나 다음 쪽에 남기지 않는다 */
+          const breakAt = (i, page) => {
+            if (!keep || i === 0) return i;
+            let b = keep.lines && from === 0 ? 0 : i;
+            if (b && keep.widow !== false) {
+              if (lines.length - b < 2) b = lines.length - 2;
+              if (b - from < 2) b = from === 0 ? 0 : i;
             }
-            const at = lineStart(node, pos, line);
-            if (at === null) return;
+            return b === 0 && (from > 0 || topOf(0) <= bodyTop(page) + ctx.head + 0.5) ? i : b;
+          };
+          const lineNotes = refs.length ? notesByLine(refs, lines) : [];
+          // Word는 각주가 있는 쪽과 표의 칸 끝에서는 문단 아래 간격까지 들어가야 마지막 줄을 그 쪽에 둔다
+          const below = noteRefs.length || ctx.last === index ? px(getComputedStyle(el).paddingBottom) : 0;
+          const tailOf = (i, page, own) => (i === lines.length - 1 && (own.length || notesOn[page]?.length || ctx.last === index) ? below : 0);
+          for (let i = 0; i < lines.length; i += 1) {
+            const lk = pageOf(topOf(i)), own = lineNotes[i] || [];
+            if (lines[i].low + tailOf(i, lk, own) + dy + added + noteNeed(lk, own) <= floorOf(ctx, lk) + 0.5 || topOf(i) <= bodyTop(lk) + ctx.head + 0.5) {
+              putNotes(lk, own);
+              continue;
+            }
+            const b = breakAt(i, lk);
+            const at = b === 0 ? null : lineStart(node, pos, lines[b]);
+            if (b !== 0 && at === null) {
+              putNotes(lk, own);
+              continue;
+            }
+            // 다음 쪽으로 함께 넘어가는 줄의 각주도 넘긴다
+            for (let j = b; j < i; j += 1) takeNotes(lk, lineNotes[j]);
+            putNotes(lk + 1, lineNotes[b]);
+            if (b === 0) {
+              added += toNextPage(lk, topOf(0));
+              i = 0;
+              continue;
+            }
             if (pLeft === null) {
               const cs = getComputedStyle(el);
               pLeft = r.left + px(cs.borderLeftWidth) + px(cs.paddingLeft);
             }
+            const top = topOf(b), height = bodyTop(lk + 1) + ctx.head - top;
             specs.push({ type: "inline", pos: at, height, lead: leadOf(ctx, lk, top, pLeft) });
             added += height;
-          });
+            from = b;
+            i = b;
+          }
           return added;
         };
 
@@ -593,9 +733,10 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           let pLeft = null;
           let next = 0;
           const r = rectOf(el);
-          const lines = lineBoxes(el);
+          const lines = lineBoxes(el, node);
           const margin = px(getComputedStyle(el).marginTop);
-          lines.forEach((line, i) => {
+          const refs = notesBetween(pos, pos + node.nodeSize), lineNotes = refs.length ? notesByLine(refs, lines) : [];
+          const place = (line, i) => {
             const top = Math.min(i === 0 ? r.top : line.top, line.glyphTop ?? Infinity) + dy + added;
             const lk = pageOf(top);
             let forced = null;
@@ -604,7 +745,7 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
               next += 1;
             }
             const atTop = top <= bodyTop(lk) + ctx.head + 0.5;
-            if (!forced && (line.glyph + dy + added <= bodyBottom(lk) + 0.5 || atTop)) return;
+            if (!forced && (line.low + dy + added <= bodyBottom(lk) + 0.5 || atTop)) return;
             if (forced && atTop) return;
             const height = bodyTop(lk + 1) + ctx.head - top;
             if (i === 0) {
@@ -621,8 +762,15 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             }
             specs.push({ type: "inline", pos: at, height, lead: leadOf(ctx, lk, top, pLeft) });
             added += height;
-          });
+          };
+          lines.forEach((line, i) => { place(line, i); putNotes(pageOf(line.top + dy + added + 1), lineNotes[i]); });
           return added;
+        };
+
+        /** 표의 가로선 (모든 칸에 있을 때만): 칸이 쪽 사이로 나뉜 자리를 닫는다 */
+        const cutLine = (tableEl) => {
+          const cells = [...(tableEl.querySelector("tr:not(.hwp-col-row):not(.page-gap)")?.children || [])].map((td) => getComputedStyle(td));
+          return cells.length && cells.every((cs) => px(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== "none") ? `${cells[0].borderBottomWidth} ${cells[0].borderBottomStyle} ${cells[0].borderBottomColor}` : null;
         };
 
         const tableFlow = (node, pos, el, dy, ctx, index) => {
@@ -641,7 +789,11 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           if (ctx.top) notePage(pos, tr0.top + dy + added);
           const seen = ctx.top ? expect(pos, tr0.top + dy + added) : null;
           const k0 = pageOf(tr0.top + dy + added);
-          if (fitsPage(ctx, index, k0, tr0.bottom + dy + added)) return added;
+          const refs = notesBetween(pos, pos + node.nodeSize);
+          if (fitsPage(ctx, index, k0, tr0.bottom + dy + added, refs)) {
+            putNotes(k0, refs);
+            return added;
+          }
           const rows = [];
           node.forEach((row, offset) => rows.push({ node: row, pos: pos + 1 + offset, el: view.nodeDOM(pos + 1 + offset) }));
           if (rows.some((row) => !row.el || row.el.nodeType !== 1)) return added;
@@ -674,8 +826,8 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             };
             while (headerEnd < rows.length && allHeader(rows[headerEnd].node)) headerEnd += 1;
             if (headerEnd >= rows.length || !groups.some(([a]) => a === headerEnd)) headerEnd = 0;
-            table = { left: tr0.left, width: tr0.right - tr0.left, leads: new Set(), header: null };
-            if (hint.repeatHeader && headerEnd > 0) {
+            table = { left: tr0.left, width: tr0.right - tr0.left, leads: new Set(), ends: new Map(), header: null, cut: keepOf ? cutLine(tableEl) : null };
+            if ((hint.repeatHeader || keepOf) && headerEnd > 0) {
               const first = rectOf(rows[0].el);
               const last = rectOf(rows[headerEnd - 1].el);
               const height = last.bottom - first.top + 2;
@@ -688,8 +840,9 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           const wholeTop = tr0.top + dy + added;
           // 쪽 첫머리에 이미 있으면(표 위 여백만큼 아래) 넘겨도 나아지지 않는다
           const lead = Math.max(0, margin) + 2;
-          if (hint.split === "none" && whole <= bodyHeight - ctx.head && wholeTop > bodyTop(k0) + ctx.head + lead) {
+          if (hint.split === "none" && whole <= nextHeight(k0) - ctx.head && wholeTop > bodyTop(k0) + ctx.head + lead) {
             const height = bodyTop(k0 + 1) + ctx.head - wholeTop;
+            putNotes(k0 + 1, refs);
             const shift = pushBlock(el, { type: "block", pos, height, lead: leadOf(ctx, k0, wholeTop - margin, ctx.left) });
             if (seen) seen.top += shift;
             return added + shift;
@@ -700,12 +853,17 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             const mark = seen && a > 0 ? expect(rows[a].pos, top) : null;
             const bottom = rectOf(rows[b].el).bottom + dy + added;
             const k = pageOf(top);
-            if (bottom <= bodyBottom(k) + 0.5) continue;
+            const own = refs.length ? notesBetween(rows[a].pos, rows[b].pos + rows[b].node.nodeSize) : [];
+            if (bottom + noteNeed(k, own) <= bodyBottom(k) + 0.5) {
+              putNotes(k, own);
+              continue;
+            }
             const head = inner(a).head;
-            const room = bodyHeight - (a === 0 ? ctx.head : head);
+            const room = nextHeight(k) - (a === 0 ? ctx.head : head);
             const atTop = top <= bodyTop(k) + (a === 0 ? ctx.head + lead : head + 0.5);
-            if (hint.split !== "table" && !atTop && bottom - top <= room + 0.5) {
+            if (hint.split !== "table" && !(keepOf && hint.split !== "none" && breaksInside(rows, a, b, k, dy + added)) && !atTop && bottom - top <= room + 0.5) {
               // 행 묶음을 통째로 다음 쪽으로
+              putNotes(k + 1, own);
               if (a === 0) {
                 const height = bodyTop(k + 1) + ctx.head - top;
                 const shift = pushBlock(el, { type: "block", pos, height, lead: leadOf(ctx, k, top - margin, ctx.left) });
@@ -726,18 +884,57 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           return added;
         };
 
+        /**
+         * Word: 행 r을 쪽 k의 끝에서 나눌 수 있는가. 모든 칸이 첫 줄을 놓을 수 있어야 한다.
+         * '페이지 끝에서 행 나누기'를 끈 행, 머리글 행, 정한 높이가 글보다 큰 행은 나누지 않는다.
+         */
+        const rowBreaks = (row, k, dy) => {
+          const rule = keepOf(row.node);
+          if (rule.whole) return false;
+          let tallest = 0;
+          let fits = true;
+          row.node.forEach((cell, offset, index) => {
+            const cellPos = row.pos + 1 + offset;
+            const td = view.nodeDOM(cellPos), el = td?.nodeType === 1 && cell.childCount ? view.nodeDOM(cellPos + 1) : null;
+            if (!el || el.nodeType !== 1 || !fits) return;
+            const cs = getComputedStyle(td), lastEl = view.nodeDOM(cellPos + cell.nodeSize - 1 - cell.lastChild.nodeSize);
+            const top = rectOf(el).top - px(getComputedStyle(el).marginTop);
+            const inside = rectOf(td).top + px(cs.borderTopWidth) + px(cs.paddingTop), foot = px(cs.paddingBottom);
+            if (cell.attrs.rowspan === 1 && lastEl?.nodeType === 1) tallest = Math.max(tallest, rectOf(lastEl).bottom - top + inside - rectOf(td).top + foot);
+            let low = rectOf(el).bottom;
+            if (cell.firstChild.isTextblock) {
+              const lines = lineBoxes(el, cell.firstChild), need = firstLines(keepRules(cell.firstChild), lines.length);
+              low = lines[need - 1].low + (need === lines.length && cell.childCount === 1 ? px(getComputedStyle(el).paddingBottom) : 0);
+            } else if (cell.firstChild.type.name === "table") low = rectOf(el.querySelector("tr") || el).bottom;
+            fits = low - top + inside + foot + dy <= bodyBottom(k) + 0.5;
+          });
+          return fits && !(rule.height && tallest <= rule.height * PT_TO_PX / 100 + 1);
+        };
+        /** Word: 행 묶음을 쪽 k의 끝에서 나눌 수 있는가 (세로로 합친 칸이 걸친 묶음은 행과 행 사이에서도 나눈다) */
+        const breaksInside = (rows, a, b, k, dy) => {
+          for (let r = a; r <= b; r += 1) if (rectOf(rows[r].el).bottom + dy > bodyBottom(k) + 0.5) return r > a || rowBreaks(rows[r], k, dy);
+          return true;
+        };
+
         /** 행 묶음을 칸 안에서 나눈다. 돌려주는 값: 묶음이 늘어난 높이 */
         const splitGroup = (rows, a, b, dy, ctx) => {
           let grown = 0;
           const spans = [];
           for (let r = a; r <= b; r += 1) {
-            const rowBottom = rectOf(rows[r].el).bottom + dy + grown;
+            const rowRect = rectOf(rows[r].el);
+            const rowBottom = rowRect.bottom + dy + grown;
             let bottom = rowBottom;
+            // 묶음 안의 나눌 수 없는 행은 내용을 통째로 다음 쪽으로 넘긴다
+            const k = pageOf(rowRect.top + dy + grown);
+            const push = keepOf && r > a && rowBottom > bodyBottom(k) + 0.5 && rowRect.bottom - rowRect.top <= nextHeight(k) - ctx.head && !rowBreaks(rows[r], k, dy + grown);
+            // 그 행이 앞쪽에 남길 빈 띠까지 판으로 덮어 앞 행에서 표를 닫는다 (합친 칸의 글이 거기까지 내려왔으면 두고)
+            const rowTop = rowRect.top + dy + grown;
+            if (push && spans.every((span) => span.end < r || span.bottom <= rowTop + 0.5)) ctx.table.ends.set(k, rowTop);
             rows[r].node.forEach((cell, offset) => {
               const cellPos = rows[r].pos + 1 + offset;
               const td = view.nodeDOM(cellPos);
               if (!td || td.nodeType !== 1) return;
-              const cellBottom = splitCell(cell, cellPos, td, dy + grown, ctx);
+              const cellBottom = splitCell(cell, cellPos, td, dy + grown, push ? { ...ctx, push } : ctx);
               if (cell.attrs.rowspan > 1) spans.push({ end: r + cell.attrs.rowspan - 1, bottom: cellBottom });
               else bottom = Math.max(bottom, cellBottom);
             });
@@ -751,7 +948,11 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
         const splitCell = (cell, cellPos, td, dy, ctx) => {
           const r = rectOf(td);
           const k = pageOf(r.top + dy);
-          if (r.bottom + dy <= bodyBottom(k) + 0.5 || !cell.childCount) return r.bottom + dy;
+          const own = notesBetween(cellPos, cellPos + cell.nodeSize);
+          if (r.bottom + dy + noteNeed(k, own) <= bodyBottom(k) + 0.5 || !cell.childCount) {
+            putNotes(k, own);
+            return r.bottom + dy;
+          }
           const cs = getComputedStyle(td);
           const padTop = px(cs.paddingTop);
           const below = px(cs.paddingBottom) + px(cs.borderBottomWidth);
@@ -760,6 +961,13 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
           if (!firstEl || !lastEl || firstEl.nodeType !== 1 || lastEl.nodeType !== 1) return r.bottom + dy;
           const contentTop = rectOf(firstEl).top - px(getComputedStyle(firstEl).marginTop);
           const contentBottom = rectOf(lastEl).bottom + px(getComputedStyle(lastEl).marginBottom);
+          const left = r.left + px(cs.borderLeftWidth) + px(cs.paddingLeft);
+          const inner = { ...ctx, left, push: false, ...(keepOf ? { foot: px(cs.paddingBottom), last: cell.childCount - 1 } : null) };
+          if (ctx.push) {
+            const top = contentTop + dy;
+            const moved = pushBlock(firstEl, { type: "block", pos: cellPos + 1, height: bodyTop(k + 1) + ctx.head - (r.top + dy + px(cs.borderTopWidth)), lead: leadOf(ctx, k, top, left) });
+            return contentBottom + dy + moved + flow(cell, cellPos + 1, dy + moved, inner) + below;
+          }
           // 가운데·아래 맞춤 칸은 첫 쪽 조각 안에서 맞추고 위 맞춤으로 둔다 (행이 쪽 사이로 늘어나도 그 자리에 있게)
           let shift = 0;
           const align = String(cell.attrs.vertAlign || "CENTER").toUpperCase();
@@ -771,8 +979,7 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             shift = innerTop + offset - (contentTop + dy);
             specs.push({ type: "cell", from: cellPos, to: cellPos + cell.nodeSize, pad: padTop + offset });
           }
-          const left = r.left + px(cs.borderLeftWidth) + px(cs.paddingLeft);
-          const extra = flow(cell, cellPos + 1, dy + shift, { ...ctx, left });
+          const extra = flow(cell, cellPos + 1, dy + shift, inner);
           return contentBottom + dy + shift + extra + below;
         };
 
@@ -788,15 +995,28 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
         // 잘못 잰 값(어긋난 개체 크기 등)으로 화면이 멈추지 않게 쪽 수에 한계를 둔다
         // 끝 블록이 넘침 여유로 아래 여백에 들어갔으면 쪽을 더 세지 않는다
         const lastPage = pageOf(Math.max(T, lastBottom - 1));
-        const pages = Math.min(MAX_PAGES, Math.max(1, (lastPage > 0 && slackPages.has(lastPage - 1) && lastBottom <= bodyBottom(lastPage - 1) + SLACK ? lastPage - 1 : lastPage) + 1));
+        const bodyPages = Math.min(MAX_PAGES, Math.max(1, (lastPage > 0 && slackPages.has(lastPage - 1) && lastBottom <= bodyBottom(lastPage - 1) + SLACK ? lastPage - 1 : lastPage) + 1));
+        // 미주: 글이 끝난 자리부터 차례로 놓는다
+        const endNotes = [];
+        let end = Math.max(bodyTop(bodyPages - 1), Math.min(lastBottom, bodyBottom(bodyPages - 1)));
+        for (const ref of running?.endNotes() || []) {
+          if (end + ref.height > bodyBottom(pageOf(end)) + 0.5) end = bodyTop(pageOf(end) + 1);
+          endNotes.push({ ref, top: end });
+          end += ref.height;
+        }
+        const pages = Math.max(bodyPages, endNotes.length ? pageOf(endNotes.at(-1).top) + 1 : 1);
         view.dom.dataset.paginationSlack = [...slackPages].join(",");
         view.dom.dataset.paginationSlackPx = SLACK.toFixed(1);
         const numbers = pageNumbers(pageMarks, pages, { geometry, stride, H });
-        const signature = `${pages}|${stride}|${specs.map((spec) => (spec.type === "cell" ? `c${spec.from}:${spec.pad.toFixed(1)}` : specKey(spec))).join(",")}|${numbers.map((item) => `${item.k}:${item.text}`).join(",")}`;
+        // 구역이 시작한 쪽으로 쪽마다의 머리글·바닥글을 정한다. 머리글이 밀어내는 높이가 달라졌으면 한 번 더 나눈다
+        const placed = new Map(expects.map((item) => [item.pos, item.top]));
+        const starts = sections.map((section) => { const top = placed.get(topNodes[section.index]?.pos); return top === undefined ? pages : pageOf(top); });
+        const moved = !!running?.update(sections, starts, pages, { notes: notesOn, endNotes });
+        const signature = `${pages}|${stride}|${specs.map((spec) => (spec.type === "cell" ? `c${spec.from}:${spec.pad.toFixed(1)}` : specKey(spec))).join(",")}|${numbers.map((item) => `${item.k}:${item.text}`).join(",")}${running ? `|${running.signature()}` : ""}`;
         const current = paginationKey.getState(state);
         if (current.breaks === signature) {
-          onPages?.({ pages, stride, height: H });
-          return false;
+          onPages?.({ pages, stride, height: H, papers: running?.papers() || null });
+          return moved;
         }
         const decorations = specs.map((spec) =>
           spec.type === "cell"
@@ -804,10 +1024,11 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
             : Decoration.widget(spec.pos, () => gapDom(spec), { side: -1, key: specKey(spec), ignoreSelection: true })
         );
         if (numbers.length) decorations.push(Decoration.widget(state.doc.content.size, () => pageNumbersDom(numbers), { side: 1, key: `page-numbers-${numbers.map((item) => `${item.k}:${item.text}`).join(",")}-${Math.round(stride)}`, ignoreSelection: true }));
+        if (running?.signature()) decorations.push(Decoration.widget(state.doc.content.size, () => running.layer({ stride, H }), { side: 1, key: `running-${running.signature()}-${Math.round(stride)}`, ignoreSelection: true }));
         const gaps = DecorationSet.create(state.doc, decorations);
         view.dispatch(view.state.tr.setMeta(paginationKey, { gaps, pages, breaks: signature, corrections: new Map(corrections) }).setMeta("addToHistory", false));
-        onPages?.({ pages, stride, height: H });
-        return true;
+        onPages?.({ pages, stride, height: H, papers: running?.papers() || null });
+        return moved;
       };
       /** 그린 자리와 어림을 견주어 어긋난 곳을 고칠 값에 더한다. 고칠 곳이 있으면 true */
       const verify = () => {
@@ -834,8 +1055,8 @@ export const paginationPlugin = ({ page, gap = () => 24, onPages, prepare }) =>
         for (let round = 0; round < 3 && prepare?.(view); round += 1);
         corrections = new Map(paginationKey.getState(view.state).corrections);
         for (let round = 0; round < 3; round += 1) {
-          layoutOnce();
-          if (!verify()) {
+          const moved = layoutOnce();
+          if (!verify() && !moved) {
             view.dom.dataset.paginationPending = "false";
             return;
           }

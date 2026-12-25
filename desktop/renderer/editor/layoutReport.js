@@ -1,11 +1,9 @@
 // MCP가 글을 채운 뒤 화면의 쪽 배치를 점검한다. 본문 내용은 결과에 싣지 않는다.
-export const inspectLayout = (view, geometry, { stride, pages }) => {
+/** bodyArea(k): 쪽 k의 본문 위·아래 끝 (px). 가로 구역이 섞인 문서는 쪽마다 다르다 */
+export const inspectLayout = (view, bodyArea, { stride, pages }) => {
   const dom = view.dom, box = dom.getBoundingClientRect();
   const scale = box.width / (parseFloat(getComputedStyle(dom).width) || box.width || 1) || 1;
-  const height = geometry.height / 75;
-  const top = (geometry.top + geometry.header) / 75;
-  const bottom = height - (geometry.bottom + geometry.footer) / 75;
-  const report = Array.from({ length: pages }, (_, i) => ({ page: i + 1, lines: new Set(), first: Infinity, last: 0, objects: 0, overflow: false }));
+  const report = Array.from({ length: pages }, (_, i) => ({ page: i + 1, ...bodyArea(i), lines: new Set(), first: Infinity, last: 0, objects: 0, overflow: false }));
   const slack = new Set((dom.dataset.paginationSlack || "").split(",").filter(Boolean).map(Number));
   const extra = parseFloat(dom.dataset.paginationSlackPx) || 0;
   const collect = (rect, object = false, checkOverflow = true) => {
@@ -13,7 +11,7 @@ export const inspectLayout = (view, geometry, { stride, pages }) => {
     const y = (rect.top - box.top) / scale, end = (rect.bottom - box.top) / scale;
     const first = Math.max(0, Math.floor(y / stride)), last = Math.min(pages - 1, Math.floor((end - 0.01) / stride));
     for (let k = first; k <= last; k += 1) {
-      const item = report[k];
+      const item = report[k], { top, bottom } = item;
       const a = Math.max(y - k * stride, top), b = Math.min(end - k * stride, bottom);
       item.first = Math.min(item.first, a);
       item.last = Math.max(item.last, b);
@@ -25,19 +23,19 @@ export const inspectLayout = (view, geometry, { stride, pages }) => {
   const walker = document.createTreeWalker(dom, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let node; (node = walker.nextNode());) {
-    if (!node.textContent.trim() || node.parentElement.closest(".page-gap,.page-numbers,.field-hint,.is-floating")) continue;
+    if (!node.textContent.trim() || node.parentElement.closest(".page-gap,.page-numbers,.docx-running,.field-hint,.is-floating")) continue;
     range.selectNodeContents(node);
     for (const rect of range.getClientRects()) collect(rect);
   }
   for (const el of dom.querySelectorAll("img:not(.ProseMirror-separator),.hwp-shape,td")) {
-    if (el.closest(".page-gap,.hwp-col-row")) continue;
+    if (el.closest(".page-gap,.docx-running,.hwp-col-row")) continue;
     collect(el.getBoundingClientRect(), true, el.tagName !== "TD");
   }
   return report.map((item) => ({
     page: item.page,
     lines: item.lines.size,
     empty: item.lines.size === 0 && item.objects === 0,
-    sparse: item.lines.size > 0 && item.lines.size <= 8 && item.last - item.first < (bottom - top) * 0.25,
+    sparse: item.lines.size > 0 && item.lines.size <= 8 && item.last - item.first < (item.bottom - item.top) * 0.25,
     overflow: item.overflow,
   }));
 };
@@ -65,5 +63,5 @@ export const layoutInfo = async (editor) => {
   const sheets = host?.querySelectorAll(".sheets > .sheet");
   const pages = sheets?.length || 1;
   const stride = pages > 1 ? parseFloat(sheets[1].style.top) : editor.page().height / 75 + 24;
-  return describeLayout(inspectLayout(editor.view, editor.page(), { stride, pages }));
+  return describeLayout(inspectLayout(editor.view, editor.bodyArea, { stride, pages }));
 };

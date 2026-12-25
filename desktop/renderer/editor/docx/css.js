@@ -35,9 +35,30 @@ const borderCss = (side) => {
 // 한글 글자가 없는 서양 글꼴. 한글 글꼴로 이런 글꼴을 고른 문서는 Word가 한글을 바탕으로 그린다
 const LATIN_ONLY = /^(Arial|Arial Narrow|Calibri|Calibri Light|Cambria|Times New Roman|Verdana|Tahoma|Georgia|Segoe UI|Helvetica|Consolas|Courier New|Aptos|Garamond|Trebuchet MS|Century Gothic|Book Antiqua|Palatino Linotype)$/i;
 
-const charCss = (look) => {
+const stackOf = (look) => fontStack(look.fonts.latin, LATIN_ONLY.test(look.fonts.hangul || "") ? "바탕" : look.fonts.hangul);
+
+/** 글자 너비 (em). 화면에 실제로 쓰이는 글꼴로 잰다 */
+const widths = new Map();
+let ruler = null;
+export const advanceOf = (look, char) => {
+  if (typeof document === "undefined") return char === "가" ? 1 : 0.34;
+  const stack = stackOf(look), key = `${char}${stack}`;
+  if (!widths.has(key)) {
+    ruler ||= document.createElement("canvas").getContext("2d");
+    ruler.font = `100px ${stack}`;
+    widths.set(key, Math.round(ruler.measureText(char).width * 10) / 1000);
+  }
+  return widths.get(key);
+};
+// 뒤늦게 온 글꼴로 다시 재게 한다 (CSS를 다시 쓰는 것은 editor.js)
+if (typeof document !== "undefined") document.fonts?.addEventListener("loadingdone", () => widths.clear());
+/** 빈칸을 한글 글자의 절반 너비로 만들려면 더할 너비 (em) */
+export const spaceGap = (look) => Math.max(0, Math.round((advanceOf(look, "가") / 2 - advanceOf(look, " ")) * 1000) / 1000);
+
+const charCss = (look, balance) => {
   const hangul = LATIN_ONLY.test(look.fonts.hangul || "") ? "바탕" : look.fonts.hangul;
-  const rules = [`font-family:${fontStack(look.fonts.latin, hangul)}`, `font-size:${look.size}pt`, `color:${cssColor(look.textColor, "#000000")}`];
+  const stack = stackOf(look);
+  const rules = [`font-family:${stack}`, `font-size:${look.size}pt`, `color:${cssColor(look.textColor, "#000000")}`];
   // 이 글자의 "한 줄" 높이(글자 크기 배). 배수 줄 간격 문단에서 줄 높이 = 배수 × 글꼴마다의 한 줄 (staticCss)
   rules.push(`--lf:${lineFactor({ fonts: { hangul, latin: look.fonts.latin } })}`);
   rules.push(`font-weight:${look.bold ? 700 : 400}`, `font-style:${look.italic ? "italic" : "normal"}`);
@@ -50,10 +71,14 @@ const charCss = (look) => {
   else if (/dash/i.test(look.underline?.shape || "")) rules.push("text-decoration-style:dashed");
   else if (/wav/i.test(look.underline?.shape || "")) rules.push("text-decoration-style:wavy");
   if (cssColor(look.underline?.color)) rules.push(`text-decoration-color:${look.underline.color}`);
+  if (look.letterSpacing) rules.push(`--ls:${look.letterSpacing}pt`);
+  if (balance) rules.push(`word-spacing:${spaceGap(look)}em`);
   rules.push(`letter-spacing:${look.letterSpacing ? `${look.letterSpacing}pt` : "normal"}`);
   if (cssColor(look.shadeColor)) rules.push(`background-color:${look.shadeColor}`);
-  if (look.supscript) rules.push("vertical-align:super", `font-size:${Math.round(look.size * 65) / 100}pt`);
-  if (look.subscript) rules.push("vertical-align:sub", `font-size:${Math.round(look.size * 65) / 100}pt`);
+  // 첨자의 높이는 Word가 그리는 만큼 (글꼴마다 조금 다르다: 위로 0.34~0.46, 아래로 0.06~0.16)
+  const lift = (ratio) => `vertical-align:${Math.round(look.size * ratio * 100) / 100}pt`;
+  if (look.supscript) rules.push(lift(0.36), "line-height:0", `font-size:${Math.round(look.size * 65) / 100}pt`);
+  if (look.subscript) rules.push(lift(-0.12), "line-height:0", `font-size:${Math.round(look.size * 65) / 100}pt`);
   if (look.raise) rules.push("position:relative", `top:${-look.raise}pt`);
   if (look.caps) rules.push("text-transform:uppercase");
   if (look.smallCaps) rules.push("font-variant:small-caps");
@@ -92,14 +117,26 @@ const paraCss = (header, para) => {
     if (css !== "none") rules.push(`border-${side}:${css}`);
   }
   if (cssColor(para.shade)) rules.push(`background-color:${para.shade}`);
+  // 한글 낱말 가운데서도 줄을 바꾸는 문단 (영문 낱말은 그대로 둔다)
+  if (para.breakWords) rules.push("word-break:normal");
   return rules.join(";");
+};
+
+/** 맞붙은 테두리(border-collapse)가 칸 안쪽으로 차지하는 몫 (px). 브라우저는 1px보다 가는 선도 1px로 잡는다 */
+const insideEdge = (side) => {
+  const css = borderCss(side), width = parseFloat(css) * (/^[\d.]+pt/.test(css) ? 96 / 72 : 1);
+  return width > 0 ? Math.max(1, Math.floor(width)) / 2 : 0;
 };
 
 const fillCss = (fill) => {
   const rules = [];
   for (const side of ["left", "right", "top", "bottom"]) rules.push(`border-${side}:${borderCss(fill[side])}`);
   if (cssColor(fill.fill)) rules.push(`background-color:${fill.fill}`);
-  if (fill.margins) for (const side of ["top", "bottom", "left", "right"]) rules.push(`padding-${side}:${(fill.margins[side] || 0) / 20}pt`);
+  if (fill.margins) {
+    for (const side of ["top", "bottom"]) rules.push(`padding-${side}:${(fill.margins[side] || 0) / 20}pt`);
+    // Word의 칸 여백은 테두리 가운데에서 잰다. 테두리 몫을 빼지 않으면 글 폭이 Word보다 좁아 줄이 먼저 바뀐다
+    for (const side of ["left", "right"]) rules.push(`padding-${side}:max(0px, ${(fill.margins[side] || 0) / 20}pt - ${insideEdge(fill[side])}px)`);
+  }
   return rules.join(";");
 };
 
@@ -108,9 +145,14 @@ const staticCss = (scope) =>
   [
     // Word 표 칸의 기본 안 여백 (좌우 5.4pt, 위아래 0). 한글과 달리 칸 첫 줄 위·마지막 줄 아래의 줄 간격을 덜지 않는다
     `${scope} .kodocs-editor td{padding:0 5.4pt}`,
-    // Word는 한글과 영문·숫자 사이를 조금 띄운다(w:autoSpaceDE·autoSpaceDN, 기본 켜짐, 글자 크기의 1/4).
-    // 브라우저의 text-autospace는 그 절반(1/8)만 띄우지만 글 입력(IME)을 건드리지 않고 줄 바꿈 자리를 Word에 가깝게 한다
-    `${scope} .kodocs-editor{text-autospace:normal}`,
+    // 한글과 영문·숫자 사이의 자동 간격(글자 크기의 1/4)과 넓히지 않을 빈칸 (spaces.js가 표시한다).
+    // 브라우저의 text-autospace는 1/8만 띄워 줄이 Word보다 늦게 바뀐다
+    `${scope} .kodocs-editor{text-autospace:no-autospace}`,
+    `${scope} .docx-as{letter-spacing:calc(var(--ls, 0pt) + 0.25em)}`,
+    `${scope} .docx-sp{word-spacing:0}`,
+    // 낱말 단위로 줄을 바꾸는 문단의 기호 앞뒤: 끊지 않는 글자(U+2060)를 둔다. 문서 글에는 들어가지 않고,
+    // 그리지 않으므로(hidden) 인쇄한 PDF에서 찾거나 복사할 때도 섞이지 않는다
+    `${scope} .docx-nb::after{content:"\\2060";visibility:hidden}`,
     `${scope} .kodocs-editor td > p:first-child,${scope} .kodocs-editor td > p:last-child{margin-top:0;margin-bottom:0}`,
     // 한글 표의 바깥 여백(1mm, app.css)은 Word 표에 없다. Word는 표 바로 위·아래에 앞뒤 문단을 붙인다
     `${scope} .kodocs-editor table.hwp-table{margin-top:0;margin-bottom:0}`,
@@ -120,6 +162,9 @@ const staticCss = (scope) =>
     `${scope} .docx-num{display:inline-block;text-indent:0;white-space:pre}`,
     `${scope} .docx-del{color:#c0392b;text-decoration:line-through}`,
     `${scope} .docx-page-break{display:inline-block;width:0;border-left:1px dashed #9aa5b8;height:1em;vertical-align:middle}`,
+    // 위 첨자·각주 번호는 줄을 높이지 않는다 (Word처럼)
+    `${scope} .hwp-note{line-height:0}`,
+    `${scope} .docx-note-line{display:inline-block;width:144pt;border-top:0.6pt solid currentColor;vertical-align:0.2em}`,
     `${scope} .docx-comment{display:inline-block;width:6px;height:6px;margin:0 1px;border-radius:50%;background:#e6a23c;vertical-align:super}`,
     `${scope} .docx-ctx-top{padding-top:0 !important;margin-top:0 !important}`,
     `${scope} .docx-ctx-bottom{padding-bottom:0 !important;margin-bottom:0 !important}`,
@@ -135,7 +180,7 @@ export const docxCss = (header, scope = ".kodocs") => {
   const lines = [staticCss(scope)];
   for (const id of header.charPrIds()) {
     const look = header.charPr(id);
-    if (look) lines.push(`${scope} .cp-${id}{${charCss(look)}}`);
+    if (look) lines.push(`${scope} .cp-${id}{${charCss(look, header.balanceSpaces)}}`);
   }
   for (const id of header.paraPrIds()) {
     const para = header.paraPr(id);

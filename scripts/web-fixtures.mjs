@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sampleDocument } from '../tests/helpers.mjs';
 import { child, cloneNode, elements, findAll, parseXml } from '../desktop/common/xml.js';
+import { makePicture } from '../desktop/hwpx/picture.js';
 import { makeParagraph, textToItems } from '../desktop/hwpx/text.js';
 import { FORMATS } from '../desktop/formats.js';
 import { createBlankDocument } from '../desktop/docx/blank.js';
@@ -59,7 +60,8 @@ export function createWebFixtures(dir) {
   for (const tc of elements(rows[0], 'hp:tc')) tc.attrs.header = '1';
   const sub = child(elements(rows[1], 'hp:tc')[1], 'hp:subList');
   sub.children = Array.from({ length: 100 }, (_, i) => makeParagraph({ items: textToItems(`의견 ${i}: 표의 내용과 줄을 다음 쪽에도 보존합니다.`, '0') }));
-  save('여러 쪽에 걸친 의견.hwpx', split, { minPages: 2, rhwpPages: 6 });
+  // 한글처럼 긴 줄을 새 쪽에서 시작한다(0.9.3). 한글은 넘친 글을 잘라 버리지만 우리는 다음 쪽으로 이어 보존한다.
+  save('여러 쪽에 걸친 의견.hwpx', split, { minPages: 2, rhwpPages: 7 });
   // 한글이 저장한 줄 나눔(lineseg)을 따른다: 한 줄에 들어갈 글도 한글이 바꾼 자리에서 바꾸고,
   // 한글이 한 줄로 둔 글은 브라우저 글꼴이 조금 넓어도 접지 않는다 (표 행이 커져 쪽이 밀리던 문제)
   const lined = sampleDocument('제목\n\n줄 나눔 문단\n\n한 줄 문단');
@@ -74,6 +76,63 @@ export function createWebFixtures(dir) {
   // 다른 프로그램이 쓴 엉터리 줄 배치(본문 너비의 두 배 가까운 글을 한 줄로): 따르지 않고 보통 문단처럼 접는다
   setLines(second, '한 줄로 적힌 긴 글입니다 '.repeat(6).trim(), [0], 6400);
   save('한글 줄 나눔.hwpx', lined, { pages: 1, rhwpPages: 1, lines: [{ text: '가나다라 마바사', count: 3 }, { text: '한 줄로 적힌', minCount: 2 }] });
+  // 한글이 남긴 줄 자리를 읽어 쪽을 나누는 세 자리 (rhwp 코어 005 패치). 1)·2)는 한글 2022 인쇄와 쪽 번호를 대조했다
+  const body = (doc) => {
+    const root = doc.sections[0].xml.root, page = findAll(root, 'hp:pagePr')[0].attrs, margin = findAll(root, 'hp:margin')[0].attrs;
+    return { top: +margin.top + +margin.header, height: +page.height - +margin.top - +margin.header - +margin.bottom - +margin.footer };
+  };
+  const lineAt = (p, vertpos, size = 1000, spacing = 600) => {
+    p.children = [...p.children.filter(item => item.name !== 'hp:linesegarray'), parseXml(`<hp:linesegarray><hp:lineseg textpos="0" vertpos="${vertpos}" vertsize="${size}" textheight="${size}" baseline="${Math.round(size * 0.85)}" spacing="${spacing}" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>`).root];
+    return p;
+  };
+  const textAt = (text, vertpos) => lineAt(makeParagraph({ items: textToItems(text, '0') }), vertpos);
+  const floating = (p, pageBreak, heights) => {
+    const t = findAll(p, 'hp:tbl')[0];
+    t.attrs.pageBreak = pageBreak;
+    Object.assign(child(t, 'hp:pos').attrs, { treatAsChar: '0', vertRelTo: 'PARA', vertOffset: '0', flowWithText: '1' });
+    elements(t, 'hp:tr').forEach((row, i) => { for (const tc of elements(row, 'hp:tc')) child(tc, 'hp:cellSz').attrs.height = String(heights[i]); });
+    child(t, 'hp:sz').attrs.height = String(heights.reduce((sum, h) => sum + h, 0));
+    return t;
+  };
+  const tableDoc = (cells) => {
+    const doc = sampleDocument(`첫 줄\n\n${cells}`), root = doc.sections[0].xml.root, ps = elements(root, 'hp:p');
+    return { doc, root, head: lineAt(ps[0], 0), host: ps.find(p => findAll(p, 'hp:tbl').length), size: body(doc) };
+  };
+  const fill = (count) => Array.from({ length: count }, (_, i) => textAt(`본문 ${i + 1}`, (i + 1) * 1600));
+  // 1) 나누지 않는 표가 아래 여백까지 써야 겨우 들어가는 자리: 한글은 표를 다음 쪽으로 넘기고 뒤 글을 앞 쪽에 잇는다
+  const whole = tableDoc('| 넘어갈 표 | 나 |\n| --- | --- |\n| 다 | 라 |');
+  const at20 = 21 * 1600, rest = whole.size.height - at20;
+  floating(whole.host, 'NONE', [Math.round((rest + 2500) / 2), Math.round((rest + 2500) / 2)]);
+  whole.root.children = [whole.head, ...fill(20), lineAt(whole.host, at20), textAt('표 뒤 글', at20 + 1600), textAt('그다음 글', at20 + 3200)];
+  save('다음 쪽으로 넘기는 표.hwpx', whole.doc, { rhwpPages: 2, rhwpOnPage: [{ text: '표 뒤 글', page: 1 }, { text: '넘어갈 표', page: 2 }] });
+  // 2) 첫 행의 왼쪽 글은 들어가지만 오른쪽 칸이 통째 표라 나눌 수 없는 자리
+  const nested = tableDoc('| 묶음 이름 | 속 |\n| --- | --- |\n| 둘째 묶음 | 속 |');
+  const at30 = 31 * 1600;
+  const outer = floating(nested.host, 'CELL', [26000, 26000]);
+  for (const row of elements(outer, 'hp:tr')) {
+    const cell = child(elements(row, 'hp:tc')[1], 'hp:subList');
+    const inner = elements(sampleDocument('줄\n\n| 속 표 | 값 |\n| --- | --- |\n| 가 | 나 |').sections[0].xml.root, 'hp:p').find(p => findAll(p, 'hp:tbl').length);
+    const t = findAll(inner, 'hp:tbl')[0];
+    t.attrs.pageBreak = 'NONE';
+    child(t, 'hp:pos').attrs.treatAsChar = '1';
+    Object.assign(child(t, 'hp:sz').attrs, { width: '20000', height: '24000' });
+    for (const tc of findAll(t, 'hp:tc')) Object.assign(child(tc, 'hp:cellSz').attrs, { width: '10000', height: '12000' });
+    cell.children = [lineAt(inner, 0, 24282)];
+  }
+  nested.root.children = [nested.head, ...fill(30), lineAt(nested.host, at30), textAt('표 뒤 글', at30 + 1600)];
+  save('나눌 수 없는 첫 행.hwpx', nested.doc, { rhwpPages: 2, rhwpOnPage: [{ text: '본문 30', page: 1 }, { text: '묶음 이름', page: 2 }] });
+  // 3) 종이에 못 박은 쪽 크기 그림 두 장: 둘째 그림의 줄이 되감겼으면 새 쪽이다 (겹치면 아래 그림이 가려진다).
+  //    한글이 저장한 실제 문서에서 본 줄 자리를 흉내 냈다. 한글은 이 합성 문서의 줄을 다시 재므로 직접 대조하지는 못한다
+  const plates = sampleDocument('그림 앞'), plateRoot = plates.sections[0].xml.root, plateSize = body(plates), plateHeight = plateSize.height - 9000;
+  const dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const plate = (offset) => {
+    const pic = makePicture({ binaryId: plates.addBinary(dot, 'png'), pixelWidth: 425, pixelHeight: Math.round(plateHeight / 100), width: 42500 });
+    pic.attrs.textWrap = 'SQUARE';
+    Object.assign(child(pic, 'hp:pos').attrs, { treatAsChar: '0', allowOverlap: '1', vertRelTo: 'PAPER', horzRelTo: 'PAPER', vertAlign: 'TOP', horzAlign: 'LEFT', vertOffset: String(plateSize.top + offset), horzOffset: '8504' });
+    return lineAt(makeParagraph({ items: [{ type: 'object', el: pic, charPr: '0' }] }), +findAll(pic, 'hp:sz')[0].attrs.height + offset);
+  };
+  plateRoot.children = [lineAt(elements(plateRoot, 'hp:p')[0], 0), plate(5000), lineAt(makeParagraph(), plateHeight + 6600), plate(1500), textAt('둘째 그림 뒤', plateHeight + 3100)];
+  save('쪽 크기 그림 두 장.hwpx', plates, { rhwpPages: 2, rhwpOnPage: [{ text: '그림 앞', page: 1 }, { text: '둘째 그림 뒤', page: 2 }] });
   // 글상자(그리기 개체 속 글)는 [그리기 개체] 표시가 아니라 상자와 글로 그린다 (HWPX 사각형, DOCX wps 글상자)
   const boxed = sampleDocument('글상자 앞 문단\n\n글상자 뒤 문단');
   const host = elements(boxed.sections[0].xml.root, 'hp:p').at(-1);
@@ -99,5 +158,29 @@ export function createWebFixtures(dir) {
   const body2 = breaks.body.children;
   body2.splice(body2.findIndex(item => item.name === 'w:sectPr'), 0, ...blocks2);
   save('쪽 나누기.docx', breaks, { pages: 3, onPage: [{ text: '첫 쪽 끝 문단', page: 1 }, { text: '둘째 쪽 글', page: 2 }, { text: '셋째 쪽 글', page: 3 }, { text: '셋째 쪽 다음 문단', page: 3 }] });
+  // Word의 쪽 나누기 규칙: 다음 단락과 함께(제목만 앞 쪽에 남지 않는다), 줄 나누지 않음, 첫 줄·마지막 줄 분리 방지.
+  // 줄 높이를 20pt로 못 박아 한 쪽이 34줄이다. 장면마다 끝에 한 줄을 더해, 쪽 나눔 바로 앞 문단을 조금 넘쳐도 두는 여유와 떼어 본다. 쪽 번호는 Word 2021에서 잰 것이다
+  const keep = DocxDocumentOf(createBlankDocument({ title: '쪽 나누기 규칙' }));
+  const at = (props, ...lines) => {
+    const p = xml(`<w:pPr>${props}<w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>` + lines.map(run).join('<w:r><w:br/></w:r>'));
+    delete p.attrs['xmlns:w'];
+    return p;
+  };
+  const four = (name) => ['첫', '둘', '셋', '넷'].map(n => `${name} ${n}째 줄`);
+  const keepBlocks = [];
+  const scene = (filler, ...blocks) => keepBlocks.push(at(keepBlocks.length ? '<w:pageBreakBefore/>' : '', '채움'), ...Array.from({ length: filler - 1 }, () => at('', '채움')), ...blocks, at('', '장면 끝'));
+  scene(33, at('<w:keepNext/>', '함께 갈 제목'), at('', '제목 아래 본문'));
+  scene(31, at('<w:widowControl/>', ...four('분리 방지')));
+  scene(31, at('<w:widowControl w:val="0"/>', ...four('그대로 나눔')));
+  scene(31, at('<w:keepLines/>', ...four('한 덩어리')));
+  const keepBody = keep.body.children;
+  keepBody.splice(keepBody.findIndex(item => item.name === 'w:sectPr'), 0, ...keepBlocks);
+  // 새 문서의 첫 빈 문단이 첫 줄을 차지하지 않게 뺀다
+  keepBody.splice(keepBody.findIndex(item => item.name === 'w:p'), 1);
+  save('쪽 나누기 규칙.docx', keep, { pages: 8, onPage: [
+    { text: '함께 갈 제목', page: 2, atTop: true }, { text: '제목 아래 본문', page: 2 },
+    { text: '분리 방지 둘째 줄', page: 3 }, { text: '분리 방지 셋째 줄', page: 4, atTop: true },
+    { text: '그대로 나눔 셋째 줄', page: 5 }, { text: '그대로 나눔 넷째 줄', page: 6, atTop: true },
+    { text: '한 덩어리 첫째 줄', page: 8, atTop: true }] });
   return files;
 }
