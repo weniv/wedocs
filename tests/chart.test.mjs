@@ -43,6 +43,23 @@ test("chartSvg: 음수·0·큰 값·긴 이름·한 항목도 그린다", () => 
   assert.doesNotMatch(chartSvg({ type: "line", labels: many, series: [{ values: many.map((_, i) => i) }] }).svg, /NaN/);
 });
 
+test("chartSvg: 금액을 반올림하지 않고 쉼표를 찍고, 긴 항목 이름을 자르지 않는다", () => {
+  const values = [160000, 123456, 87000, 1234567, 54000];
+  for (const type of ["bar", "barh", "line"]) {
+    const { svg } = chartSvg({ type, labels: ["감귤 5kg 선물 상자", "감귤 10kg 가정용", "한라봉 3kg", "천혜향 3kg", "귤피차 20티백"], series: [{ name: "금액(원)", values }] });
+    for (const value of ["160,000", "123,456", "87,000", "1,234,567", "54,000"]) assert.ok(svg.includes(`>${value}<`), `${type} ${value}`);
+    assert.doesNotMatch(svg, />\d{6,}</);
+    assert.match(svg, />감귤 5kg 선물 상자</, type);
+  }
+  // 칸이 좁으면 낱말 사이에서 두 줄로 나눈다
+  const narrow = chartSvg({ type: "bar", labels: ["감귤 5kg 선물 상자", "감귤 10kg 가정용", "한라봉 3kg", "천혜향 3kg", "귤피차 20티백", "감귤 잼 세트", "청귤 음료"], series: [{ values: [1, 2, 3, 4, 5, 6, 7] }] }).svg;
+  assert.match(narrow, />감귤 5kg</); assert.match(narrow, />선물 상자</); assert.doesNotMatch(narrow, /…/);
+  // 눈금 글이 그림 왼쪽 밖으로 나가지 않는다
+  const { svg } = chartSvg({ type: "bar", labels: ["가"], series: [{ values: [1234567890] }] });
+  const tick = svg.match(/<text x="([\d.]+)"[^>]*text-anchor="end"[^>]*>1,500,000,000</);
+  assert.ok(tick && Number(tick[1]) > "1,500,000,000".length * 5);
+});
+
 test("normalizeChart: 틀린 입력은 이유를 알린다", () => {
   assert.throws(() => normalizeChart(null), /비었어요/);
   assert.throws(() => normalizeChart({ type: "radar", labels: ["a"], series: [{ values: [1] }] }), /차트 종류/);

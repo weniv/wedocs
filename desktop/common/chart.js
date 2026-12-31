@@ -81,9 +81,21 @@ export const parseChartTable = (input) => {
 
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const num = (value) => Math.round(value * 100) / 100;
+/** 값을 그대로 적는다. 금액이 반올림되어 보이면 안 되므로 큰 수도 자릿수를 줄이지 않는다 (123,456을 123500으로 적던 것) */
 const fmt = (value) => {
-  if (Math.abs(value) >= 1e5 || (value !== 0 && Math.abs(value) < 0.01)) return String(Number(value.toPrecision(4)));
+  if (Math.abs(value) >= 1e15 || (value !== 0 && Math.abs(value) < 0.01)) return String(Number(value.toPrecision(4)));
   return Number(value.toFixed(2)).toLocaleString("en-US");
+};
+/** 글의 대략 너비 (글자 크기 1 기준: 한글 1, 숫자·영문 0.56, 쉼표·점·빈칸 0.3) */
+const widthOf = (text) => [...text].reduce((sum, char) => sum + (/[,.\s]/.test(char) ? 0.3 : char.charCodeAt(0) < 0x250 ? 0.56 : 1), 0);
+/** 항목 이름을 낱말 사이에서 두 줄까지 나눈다. 들어가지 않으면 null */
+const twoLines = (label, room, size) => {
+  if (widthOf(label) * size <= room) return [label];
+  const words = label.split(/\s+/);
+  const ways = words.slice(1).map((_, index) => [words.slice(0, index + 1).join(" "), words.slice(index + 1).join(" ")]);
+  const longer = (lines) => Math.max(...lines.map(widthOf));
+  const best = ways.sort((a, b) => longer(a) - longer(b))[0];
+  return best && longer(best) * size <= room ? best : null;
 };
 /** 눈금 간격을 1·2·5 × 10^n으로 고른다 */
 const niceScale = (min, max, count = 5) => {
@@ -158,13 +170,16 @@ export const chartSvg = (spec) => {
     const all = series.flatMap((item) => item.values);
     const stackMin = Math.min(0, ...all), stackMax = Math.max(0, ...all);
     const scale = niceScale(stackMin, stackMax);
-    const longest = Math.max(...labels.map((label) => label.length));
-    const left = horizontal ? Math.min(150, 20 + longest * 12) : 56;
-    const right = 20;
+    const longest = Math.max(...labels.map(widthOf));
+    const tickRoom = Math.max(...scale.ticks.map((tick) => widthOf(fmt(tick)))) * 11;
+    const left = horizontal ? Math.min(200, 20 + Math.ceil(longest * 12)) : Math.max(56, Math.ceil(tickRoom) + 14);
+    const right = horizontal ? Math.max(20, Math.ceil(tickRoom / 2) + 4) : 20;
     const plotLeft = left, plotRight = width - right, plotTop = top + 8;
-    const labelRoom = horizontal ? 22 : (labels.length > 8 || longest > 5 ? 52 : 26);
+    // 세로 막대의 항목 이름: 한두 줄로 다 들어가면 똑바로 쓰고, 아니면 기울인다
+    const lines = horizontal ? [] : labels.map((label) => twoLines(label, (plotRight - plotLeft) / labels.length - 6, 12));
+    const rotate = !horizontal && lines.some((item) => !item);
+    const labelRoom = horizontal ? 22 : rotate ? 52 : lines.some((item) => item.length > 1) ? 40 : 26;
     const plotBottom = bottom - labelRoom;
-    const rotate = !horizontal && (labels.length > 8 || longest > 5);
     const plotWidth = plotRight - plotLeft, plotHeight = plotBottom - plotTop;
     const toValue = (value) => (horizontal
       ? plotLeft + ((value - scale.low) / (scale.high - scale.low)) * plotWidth
@@ -186,9 +201,9 @@ export const chartSvg = (spec) => {
     const slot = (horizontal ? plotHeight : plotWidth) / labels.length;
     labels.forEach((label, index) => {
       const mid = (horizontal ? plotTop : plotLeft) + slot * (index + 0.5);
-      if (horizontal) T(plotLeft - 6, mid + 4, clip(label, Math.floor((left - 12) / 12)), { anchor: "end", size: 12 });
+      if (horizontal) T(plotLeft - 6, mid + 4, widthOf(label) * 12 <= left - 12 ? label : clip(label, Math.floor((left - 12) / 12)), { anchor: "end", size: 12 });
       else if (rotate) T(mid, plotBottom + 14, clip(label, 10), { anchor: "end", size: 11, rotate: -35 });
-      else T(mid, plotBottom + 18, clip(label, Math.max(3, Math.floor(slot / 11))), { anchor: "middle", size: 12 });
+      else lines[index].forEach((line, row) => T(mid, plotBottom + 18 + row * 15, line, { anchor: "middle", size: 12 }));
     });
     if (type === "line") {
       series.forEach((item, s) => {
